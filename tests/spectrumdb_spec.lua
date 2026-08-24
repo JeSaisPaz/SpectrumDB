@@ -2336,3 +2336,54 @@ describe("Migration sur base vierge", function()
     end)
 
 end)
+
+--------------------------------------------------------------------------------
+-- ISOLATION DU TYPE PAR OPERATEUR
+--------------------------------------------------------------------------------
+-- `contains` coerce son operande en STRING. Si cette coercition s'ecrit dans le
+-- type du CHAMP plutot que dans celui de l'OPERATEUR, elle fuit sur les
+-- operateurs voisins du meme filtre.
+--
+-- Ce defaut n'est pas testable par l'API publique : la fuite ne se produit que
+-- si `contains` est traite avant ses voisins, et pairs() n'ordonne rien. Un test
+-- comportemental passerait ou echouerait selon la disposition du hachage -- on
+-- l'a verifie, il passait avec le bug present. Le controle est donc structurel.
+describe("Isolation du type par operateur", function()
+    it("ne reassigne pas le type du champ dans la boucle des operateurs", function()
+        local src = readProjectFile("lua/spectrumdb/query_builder.lua")
+
+        -- Analyse ligne par ligne pour ignorer les commentaires : un controle qui
+        -- signale la documentation de l'interdiction est inutilisable.
+        local offender = nil
+        for line in string.gmatch(src, "[^\r\n]+") do
+            if not string.match(line, "^%s*%-%-") then
+                local hit = string.match(line, "dataType%s*=%s*Types%.[%u_]+")
+                if hit then offender = hit break end
+            end
+        end
+        assert_true(offender == nil,
+            "buildWhere doit coercer le type de l'operateur, pas celui du champ (trouve : " .. tostring(offender) .. ")")
+    end)
+
+    it("type correctement contains et un operateur numerique", function()
+        local db = initTestDB()
+        local schema = {
+            id    = { type = db.Types.INTEGER, primaryKey = true },
+            name  = { type = db.Types.STRING },
+            score = { type = db.Types.INTEGER }
+        }
+
+        local _, bindings, err = QueryBuilder.buildWhere(db.driver, schema, {
+            name  = { contains = "bob" },
+            score = { gt = 10 }
+        })
+
+        assert_true(err == nil, "la construction ne doit pas echouer : " .. tostring(err and err.message))
+
+        local byValue = {}
+        for _, b in ipairs(bindings) do byValue[tostring(b.value)] = b.type end
+
+        assert_eq(byValue["%bob%"], db.Types.STRING, "contains doit binder en STRING")
+        assert_eq(byValue["10"], db.Types.INTEGER, "gt sur un INTEGER doit rester INTEGER")
+    end)
+end)

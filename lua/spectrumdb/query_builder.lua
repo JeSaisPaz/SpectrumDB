@@ -59,6 +59,12 @@ function QueryBuilder.buildWhere(driver, schema, where)
         
         if isTable(filter) then
             for op, val in pairs(filter) do
+                -- Type effectif POUR CET OPERATEUR. `contains` coerce en STRING ;
+                -- ecrire dans le dataType du champ ferait fuir cette coercition
+                -- sur les operateurs suivants du meme filtre, dans un ordre que
+                -- pairs() ne garantit pas.
+                local opType = dataType
+
                 if op == "gt" or op == "lt" or op == "gte" or op == "lte" then
                     if dataType == Types.VECTOR or dataType == Types.ANGLE then
                         return nil, nil, { code = "SPECTRUM_VALIDATION_ERROR", field = field, message = "Comparisons (gt/lt/gte/lte) are not allowed on VECTOR or ANGLE types." }
@@ -81,17 +87,17 @@ function QueryBuilder.buildWhere(driver, schema, where)
                 elseif op == "contains" then
                     sql_op = "LIKE"
                     val = "%" .. tostring(val) .. "%"
-                    dataType = Types.STRING
+                    opType = Types.STRING
                 elseif op == "in" then
                     if type(val) ~= "table" then
                         return nil, nil, { code = "SPECTRUM_VALIDATION_ERROR", field = field, message = "'in' filter requires an array of values." }
                     end
                     local placeholders = {}
                     for _, list_val in ipairs(val) do
-                        local valErr = validateValue(field, list_val, dataType, Types)
+                        local valErr = validateValue(field, list_val, opType, Types)
                         if valErr then return nil, nil, valErr end
                         table.insert(placeholders, "?")
-                        table.insert(bindings, { value = list_val, type = dataType })
+                        table.insert(bindings, { value = list_val, type = opType })
                     end
                     table.insert(parts, string.format("%s IN (%s)", dialect.quoteIdent(field), table.concat(placeholders, ", ")))
                     -- 'in' a deja pousse sa clause et ses bindings : il n'y a
@@ -104,11 +110,11 @@ function QueryBuilder.buildWhere(driver, schema, where)
                 end
 
                 if sql_op then
-                    local valErr = validateValue(field, val, dataType, Types)
+                    local valErr = validateValue(field, val, opType, Types)
                     if valErr then return nil, nil, valErr end
 
                     table.insert(parts, string.format("%s %s ?", dialect.quoteIdent(field), sql_op))
-                    table.insert(bindings, { value = val, type = dataType })
+                    table.insert(bindings, { value = val, type = opType })
                 end
             end
         else
