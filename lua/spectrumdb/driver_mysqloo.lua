@@ -30,6 +30,10 @@ function MySQLOODriver.new(db, driverRegistry)
     instance.poolSize = (db.config and tonumber(db.config.poolSize)) or 4
     instance.nextPoolIndex = 1
 
+    -- sessionKey -> pool slot. A transaction pins one slot for its whole life so
+    -- its BEGIN, statements and COMMIT share a connection.
+    instance.sessions = {}
+
     return instance
 end
 
@@ -92,7 +96,15 @@ function MySQLOODriver:bindPrepared(query, bindings)
     end
 end
 
-function MySQLOODriver:_acquireConnection()
+function MySQLOODriver:_acquireConnection(sessionKey)
+    -- A pinned session always gets its own slot back.
+    if sessionKey then
+        local pinned = self.sessions[sessionKey]
+        if pinned and pinned.conn and not pinned.reconnecting then
+            return pinned
+        end
+    end
+
     local poolLen = #self.pool
     if poolLen == 0 then return nil end
 
@@ -101,10 +113,15 @@ function MySQLOODriver:_acquireConnection()
         self.nextPoolIndex = (self.nextPoolIndex % poolLen) + 1
         local slot = self.pool[idx]
         if slot.conn and not slot.reconnecting then
+            if sessionKey then self.sessions[sessionKey] = slot end
             return slot
         end
     end
     return nil
+end
+
+function MySQLOODriver:releaseSession(sessionKey)
+    if sessionKey then self.sessions[sessionKey] = nil end
 end
 
 function MySQLOODriver:_healthyCount()
@@ -115,13 +132,13 @@ function MySQLOODriver:_healthyCount()
     return count
 end
 
-function MySQLOODriver:execute(query_str, bindings, onSuccess, onError)
+function MySQLOODriver:execute(query_str, bindings, onSuccess, onError, opts)
     onSuccess = onSuccess or function() end
     onError = onError or function(err)
         self.db_instance.logger:error(err.message or "SQL Error", err.sql .. "\n" .. debug.traceback())
     end
 
-    local slot = self:_acquireConnection()
+    local slot = self:_acquireConnection(opts and opts.session)
     if not slot then
         onError({
             code = "SPECTRUM_SQL_ERROR",

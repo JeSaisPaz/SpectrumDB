@@ -1470,3 +1470,97 @@ describe("Per-table transaction lock", function()
         assert_true(walletRead, "Work deferred by the lock must run once it is released")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- TRANSACTION SESSION PINNING
+--------------------------------------------------------------------------------
+describe("Transaction session pinning", function()
+    -- A minimal round-robin driver standing in for mysqloo/tmysql4: it records
+    -- which connection each statement went to.
+    local function makePooledDriver(db)
+        local driver = {
+            db = db,
+            dialect = db.driver.dialect,
+            capabilities = { nativePrepared = true, concurrentSessions = true, blocksMainThread = false },
+            pool = { { id = 1 }, { id = 2 }, { id = 3 } },
+            sessions = {},
+            nextPoolIndex = 1,
+            usedBy = {}
+        }
+
+        function driver:_acquireConnection(sessionKey)
+            if sessionKey and self.sessions[sessionKey] then
+                return self.sessions[sessionKey]
+            end
+            local slot = self.pool[self.nextPoolIndex]
+            self.nextPoolIndex = (self.nextPoolIndex % #self.pool) + 1
+            if sessionKey then self.sessions[sessionKey] = slot end
+            return slot
+        end
+
+        function driver:releaseSession(sessionKey)
+            if sessionKey then self.sessions[sessionKey] = nil end
+        end
+
+        function driver:execute(query_str, bindings, onSuccess, onError, opts)
+            local slot = self:_acquireConnection(opts and opts.session)
+            table.insert(self.usedBy, { sql = query_str, slot = slot.id })
+            onSuccess({}, {})
+        end
+
+        return driver
+    end
+
+    it("runs every statement of a transaction on one connection", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        db.driver = makePooledDriver(db)
+
+        db:transaction({ tables = { "Ledger" } }, function(tx, commit)
+            tx:execute("UPDATE Ledger SET balance = 1", {})
+            tx:execute("UPDATE Ledger SET balance = 2", {})
+            commit()
+        end)
+        for _ = 1, 5 do timer.RunPending() end
+
+        local slots = {}
+        for _, entry in ipairs(db.driver.usedBy) do
+            slots[entry.slot] = true
+        end
+
+        local distinct = 0
+        for _ in pairs(slots) do distinct = distinct + 1 end
+        assert_eq(distinct, 1, "A transaction must not be spread across pool connections")
+        assert_true(#db.driver.usedBy >= 4, "BEGIN, both updates and COMMIT should all have run")
+    end)
+
+    it("releases the pinned connection after COMMIT", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        db.driver = makePooledDriver(db)
+
+        db:transaction({ tables = { "Ledger" } }, function(tx, commit)
+            tx:execute("UPDATE Ledger SET balance = 1", {})
+            commit()
+        end)
+        for _ = 1, 5 do timer.RunPending() end
+
+        local stillPinned = false
+        for _ in pairs(db.driver.sessions) do stillPinned = true end
+        assert_false(stillPinned, "The pool slot must go back to the pool after COMMIT")
+    end)
+
+    it("does not pin anything for queries outside a transaction", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        db.driver = makePooledDriver(db)
+
+        db:rawQuery("SELECT 1", {}, 1)
+        db:rawQuery("SELECT 2", {}, 1)
+        for _ = 1, 3 do timer.RunPending() end
+
+        local pinned = false
+        for _ in pairs(db.driver.sessions) do pinned = true end
+        assert_false(pinned, "Non-transactional queries must keep round-robining across the pool")
+    end)
+end)

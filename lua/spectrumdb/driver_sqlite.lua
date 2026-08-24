@@ -54,7 +54,8 @@ function SQLiteDriver:interpolate(query_str, bindings)
     return interpolated, nil
 end
 
-function SQLiteDriver:execute(query_str, bindings, onSuccess, onError)
+function SQLiteDriver:execute(query_str, bindings, onSuccess, onError, opts)
+    -- opts.session is ignored: GLua's sql library has exactly one connection.
     onSuccess = onSuccess or function() end
     onError = onError or function(err) 
         self.db.logger:error(err.message or "SQL Error", err.sql .. "\n" .. debug.traceback()) 
@@ -161,6 +162,8 @@ function SQLiteDriver:escape(val, dataType)
         return sql.SQLStr(tostring(val)), nil
     end
 end
+
+function SQLiteDriver:releaseSession(_) end
 
 function SQLiteDriver:connect(config, onReady, onError)
     onReady = onReady or function() end

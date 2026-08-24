@@ -248,6 +248,32 @@ function Scheduler:processQueue()
         end
 
 
+        -- Statements belonging to a transaction must all run on the same
+        -- connection; pooled drivers pin a slot to this session key. Without it
+        -- a transaction's BEGIN, its writes and its COMMIT round-robin across
+        -- the pool and isolate nothing.
+        local execOpts = task.txKey and { session = task.txKey } or nil
+
+        if kind == "COMMIT" or kind == "ROLLBACK" then
+            local releasingKey = task.txKey
+            local originalSuccess, originalError = task.onSuccess, task.onError
+
+            local function release()
+                if releasingKey and self.db.driver.releaseSession then
+                    self.db.driver:releaseSession(releasingKey)
+                end
+            end
+
+            task.onSuccess = function(...)
+                release()
+                if originalSuccess then originalSuccess(...) end
+            end
+            task.onError = function(err)
+                release()
+                if originalError then originalError(err) end
+            end
+        end
+
         -- Dispatch to execution layer
         self.db.driver:execute(task.sql, task.bindings, function(...)
             local duration = SysTime() - queryStartTime
@@ -272,7 +298,7 @@ function Scheduler:processQueue()
             end
             
             if task.onError then task.onError(err) end
-        end)
+        end, execOpts)
         
         -- Check Time Budget
         -- Note: If the driver is strictly asynchronous (like MySQLOO without callbacks firing instantly),
