@@ -42,7 +42,7 @@ hook.Add("PlayerInitialSpawn", "SDB_PlayerStats_TrackConnect", function(ply)
             end, rollback)
         end)
     end, function(err)
-        print("[PlayerStats] Failed to record connect for " .. name .. ": " .. tostring(err.message))
+        ErrorNoHalt("[PlayerStats] Failed to record connect for " .. name .. ": " .. tostring(err.message))
     end)
 end)
 

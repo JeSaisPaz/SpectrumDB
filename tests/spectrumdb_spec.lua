@@ -7,6 +7,81 @@ function Angle(p, y, r)
     return { p = tonumber(p) or 0, y = tonumber(y) or 0, r = tonumber(r) or 0, __isAngle = true }
 end
 
+-- GLua type predicates. SpectrumDB uses these rather than raw type() checks
+-- because GMod's Vector/Angle are userdata in the engine but plain tables here.
+function isstring(v) return type(v) == "string" end
+function isnumber(v) return type(v) == "number" end
+function isbool(v) return type(v) == "boolean" end
+function istable(v) return type(v) == "table" end
+function isfunction(v) return type(v) == "function" end
+function isvector(v) return type(v) == "table" and v.__isVector == true end
+function isangle(v) return type(v) == "table" and v.__isAngle == true end
+function IsValid(v) return v ~= nil and v ~= false end
+
+function Color(r, g, b, a)
+    return { r = r, g = g, b = b, a = a or 255, __isColor = true }
+end
+
+-- MsgC takes interleaved Color/string arguments; the mock drops the colours and
+-- forwards the text to print(), which the Bun runner redirects to the console.
+function MsgC(...)
+    local out = {}
+    for i = 1, select("#", ...) do
+        local arg = select(i, ...)
+        if not (type(arg) == "table" and arg.__isColor) then
+            table.insert(out, tostring(arg))
+        end
+    end
+    print((string.gsub(table.concat(out), "\n$", "")))
+end
+
+function Msg(...) print(...) end
+function MsgN(...) print(...) end
+function ErrorNoHalt(...) print("[ERROR] ", ...) end
+
+-- util: only the two JSON helpers SpectrumDB touches. No spec currently stores a
+-- JSON column, so these deliberately cover flat tables only and raise on nesting
+-- rather than silently returning something the engine would not.
+util = {}
+
+function util.TableToJSON(tbl)
+    local parts = {}
+    local isArray = #tbl > 0
+    for k, v in pairs(tbl) do
+        local encoded
+        if type(v) == "string" then
+            encoded = '"' .. string.gsub(v, '"', '\\"') .. '"'
+        elseif type(v) == "number" or type(v) == "boolean" then
+            encoded = tostring(v)
+        else
+            error("util.TableToJSON mock: unsupported value type " .. type(v))
+        end
+        table.insert(parts, isArray and encoded or ('"' .. tostring(k) .. '":' .. encoded))
+    end
+    return isArray and ("[" .. table.concat(parts, ",") .. "]")
+        or ("{" .. table.concat(parts, ",") .. "}")
+end
+
+function util.JSONToTable(str)
+    local body = string.match(str, "^%s*{(.*)}%s*$")
+    if not body then return nil end
+    local result = {}
+    for key, value in string.gmatch(body, '"([^"]+)"%s*:%s*([^,]+)') do
+        value = string.match(value, "^%s*(.-)%s*$")
+        local unquoted = string.match(value, '^"(.*)"$')
+        if unquoted then
+            result[key] = unquoted
+        elseif value == "true" then
+            result[key] = true
+        elseif value == "false" then
+            result[key] = false
+        else
+            result[key] = tonumber(value)
+        end
+    end
+    return result
+end
+
 local _systime = 1000.0
 function SysTime()
     _systime = _systime + 0.001

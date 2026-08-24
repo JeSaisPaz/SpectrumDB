@@ -9,4 +9,4 @@ include("sdb_adminlog/models.lua")
 include("sdb_adminlog/commands.lua")
 include("sdb_adminlog/hooks.lua")
 
-print("[SpectrumDB AdminLog] Loaded (sdb_ban, sdb_kick, sdb_warn, sdb_mute, sdb_unmute, sdb_history).")
+MsgN("[SpectrumDB AdminLog] Loaded (sdb_ban, sdb_kick, sdb_warn, sdb_mute, sdb_unmute, sdb_history).")

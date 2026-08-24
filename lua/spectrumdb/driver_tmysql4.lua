@@ -1,6 +1,16 @@
 local TMySQL4Driver = {}
 TMySQL4Driver.__index = TMySQL4Driver
 
+-- require() in GLua loads a BINARY module from garrysmod/lua/bin, and it is the
+-- only legitimate use of require() in this addon. The module global (`tmysql`)
+-- does not exist until something requires it, so checking `if not tmysql` on its
+-- own would report "not installed" on every server that has the DLL sitting in
+-- place. Attempt the load first, and only then decide.
+local function ensureTMySQL4()
+    if tmysql then return true end
+    return pcall(require, "tmysql4") and tmysql ~= nil
+end
+
 function TMySQL4Driver.new(db, driverRegistry)
     local instance = setmetatable({}, TMySQL4Driver)
     instance.db_instance = db
@@ -158,30 +168,24 @@ function TMySQL4Driver:execute(query_str, bindings, onSuccess, onError, opts)
             elseif dataType == Types.BOOLEAN then
                 table.insert(params, val and 1 or 0)
             elseif dataType == Types.JSON then
-                local json_str = ""
-                if util and util.TableToJSON then
-                    json_str = util.TableToJSON(val)
-                end
-                table.insert(params, json_str)
+                table.insert(params, util.TableToJSON(val))
             elseif dataType == Types.DATETIME then
                 table.insert(params, tostring(val))
             elseif dataType == Types.VECTOR then
                 local x, y, z
-                if type(val) == "Vector" or (type(val) == "table" and val.x) then
+                if isvector(val) or (istable(val) and val.x) then
                     x, y, z = val.x, val.y, val.z
                 elseif type(val) == "userdata" then
-                    local s = tostring(val)
-                    x, y, z = string.match(s, "Vector%((.-),%s*(.-),%s*(.-)%)")
+                    x, y, z = string.match(tostring(val), "Vector%((.-),%s*(.-),%s*(.-)%)")
                 end
                 x = x or 0; y = y or 0; z = z or 0
                 table.insert(params, string.format("%s %s %s", tostring(x), tostring(y), tostring(z)))
             elseif dataType == Types.ANGLE then
                 local p, y, r
-                if type(val) == "Angle" or (type(val) == "table" and val.p) then
+                if isangle(val) or (istable(val) and val.p) then
                     p, y, r = val.p, val.y, val.r
                 elseif type(val) == "userdata" then
-                    local s = tostring(val)
-                    p, y, r = string.match(s, "Angle%((.-),%s*(.-),%s*(.-)%)")
+                    p, y, r = string.match(tostring(val), "Angle%((.-),%s*(.-),%s*(.-)%)")
                 end
                 p = p or 0; y = y or 0; r = r or 0
                 table.insert(params, string.format("%s %s %s", tostring(p), tostring(y), tostring(r)))
@@ -255,15 +259,11 @@ function TMySQL4Driver:reconnect(slot, attempt)
 
     if err or not db then
         self.db_instance.logger:error("TMySQL4 pool reconnection attempt " .. attempt .. " failed", err)
-        local backoff = math.min(math.pow(2, attempt), 30)
+        local backoff = math.min(2 ^ attempt, 30)
 
-        if timer and timer.Simple then
-            timer.Simple(backoff, function()
-                self:reconnect(slot, attempt + 1)
-            end)
-        else
+        timer.Simple(backoff, function()
             self:reconnect(slot, attempt + 1)
-        end
+        end)
         return
     end
 
@@ -278,7 +278,6 @@ function TMySQL4Driver:executeSync(query_str, bindings)
 end
 
 function TMySQL4Driver:escape(val, dataType)
-    local Types = self.db_instance.Types
     if val == nil then return "NULL", nil end
 
     local str_val = tostring(val)
@@ -296,7 +295,7 @@ local function fallbackToSQLite(instance, onError)
     if instance.db_instance.driver.connect then
         instance.db_instance.driver:connect(instance.db_instance.config, function()
             instance.db_instance._ready = true
-            local Migrator = include("spectrumdb/migrator.lua") or require("spectrumdb.migrator")
+            local Migrator = include("spectrumdb/migrator.lua")
             if Migrator and Migrator.runAll then
                 Migrator.runAll(instance.db_instance, instance.db_instance._pendingModels)
             end
@@ -310,8 +309,8 @@ function TMySQL4Driver:connect(config, onReady, onError)
     onReady = onReady or function() end
     onError = onError or function(err) self.db_instance.logger:error("TMySQL4 Connect Error", err.message) end
 
-    if not tmysql then
-        self.db_instance.logger:error("tmysql4 module is not installed or loaded.")
+    if not ensureTMySQL4() then
+        self.db_instance.logger:error("tmysql4 binary module could not be loaded (missing garrysmod/lua/bin/gmsv_tmysql4_*.dll?).")
         if config.fallbackToSQLite ~= false then
             fallbackToSQLite(self)
         else

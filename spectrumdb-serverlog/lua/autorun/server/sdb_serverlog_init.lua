@@ -9,4 +9,4 @@ include("sdb_serverlog/models.lua")
 include("sdb_serverlog/hooks.lua")
 include("sdb_serverlog/commands.lua")
 
-print("[SpectrumDB ServerLog] Loaded (sdb_recentlogs).")
+MsgN("[SpectrumDB ServerLog] Loaded (sdb_recentlogs).")

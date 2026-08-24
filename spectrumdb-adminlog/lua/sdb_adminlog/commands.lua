@@ -13,7 +13,7 @@ function SDB_AdminLog.Reply(ply, msg)
     if IsValid(ply) then
         ply:ChatPrint("[AdminLog] " .. msg)
     else
-        print("[AdminLog] " .. msg)
+        MsgN("[AdminLog] " .. msg)
     end
 end
 

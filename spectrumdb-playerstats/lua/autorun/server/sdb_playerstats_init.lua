@@ -9,4 +9,4 @@ include("sdb_playerstats/models.lua")
 include("sdb_playerstats/hooks.lua")
 include("sdb_playerstats/commands.lua")
 
-print("[SpectrumDB PlayerStats] Loaded (sdb_playtime, sdb_topplaytime).")
+MsgN("[SpectrumDB PlayerStats] Loaded (sdb_playtime, sdb_topplaytime).")

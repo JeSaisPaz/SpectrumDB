@@ -30,7 +30,7 @@ local function reply(ply, msg)
     if IsValid(ply) then
         ply:ChatPrint("[PlayerStats] " .. msg)
     else
-        print("[PlayerStats] " .. msg)
+        MsgN("[PlayerStats] " .. msg)
     end
 end
 

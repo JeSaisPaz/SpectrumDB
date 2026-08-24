@@ -1,6 +1,16 @@
 local MySQLOODriver = {}
 MySQLOODriver.__index = MySQLOODriver
 
+-- require() in GLua loads a BINARY module from garrysmod/lua/bin, and it is the
+-- only legitimate use of require() in this addon. The module global (`mysqloo`)
+-- does not exist until something requires it, so checking `if not mysqloo` on
+-- its own would report "not installed" on every server that has the DLL sitting
+-- in place. Attempt the load first, and only then decide.
+local function ensureMySQLOO()
+    if mysqloo then return true end
+    return pcall(require, "mysqloo") and mysqloo ~= nil
+end
+
 function MySQLOODriver.new(db, driverRegistry)
     local instance = setmetatable({}, MySQLOODriver)
     instance.db_instance = db
@@ -54,11 +64,7 @@ function MySQLOODriver:bindPrepared(query, bindings)
         elseif dataType == Types.BOOLEAN then
             query:setBoolean(i, val and true or false)
         elseif dataType == Types.JSON then
-            local json_str = ""
-            if util and util.TableToJSON then
-                json_str = util.TableToJSON(val)
-            end
-            query:setString(i, json_str)
+            query:setString(i, util.TableToJSON(val))
         elseif dataType == Types.DATETIME then
             if val == "now" or val == "NOW" then
                 -- This is a bit tricky with prepared statements because NOW() is a function, not a value.
@@ -72,21 +78,19 @@ function MySQLOODriver:bindPrepared(query, bindings)
             end
         elseif dataType == Types.VECTOR then
             local x, y, z
-            if type(val) == "Vector" or (type(val) == "table" and val.x) then
+            if isvector(val) or (istable(val) and val.x) then
                 x, y, z = val.x, val.y, val.z
             elseif type(val) == "userdata" then
-                local s = tostring(val)
-                x, y, z = string.match(s, "Vector%((.-),%s*(.-),%s*(.-)%)")
+                x, y, z = string.match(tostring(val), "Vector%((.-),%s*(.-),%s*(.-)%)")
             end
             x = x or 0; y = y or 0; z = z or 0
             query:setString(i, string.format("%s %s %s", tostring(x), tostring(y), tostring(z)))
         elseif dataType == Types.ANGLE then
             local p, y, r
-            if type(val) == "Angle" or (type(val) == "table" and val.p) then
+            if isangle(val) or (istable(val) and val.p) then
                 p, y, r = val.p, val.y, val.r
             elseif type(val) == "userdata" then
-                local s = tostring(val)
-                p, y, r = string.match(s, "Angle%((.-),%s*(.-),%s*(.-)%)")
+                p, y, r = string.match(tostring(val), "Angle%((.-),%s*(.-),%s*(.-)%)")
             end
             p = p or 0; y = y or 0; r = r or 0
             query:setString(i, string.format("%s %s %s", tostring(p), tostring(y), tostring(r)))
@@ -234,15 +238,11 @@ function MySQLOODriver:reconnect(slot, attempt)
 
     function db.onConnectionFailed(_, err)
         self.db_instance.logger:error("MySQLOO pool reconnection attempt " .. attempt .. " failed", err)
-        local backoff = math.min(math.pow(2, attempt), 30)
+        local backoff = math.min(2 ^ attempt, 30)
 
-        if timer and timer.Simple then
-            timer.Simple(backoff, function()
-                self:reconnect(slot, attempt + 1)
-            end)
-        else
+        timer.Simple(backoff, function()
             self:reconnect(slot, attempt + 1)
-        end
+        end)
     end
 
     db:connect()
@@ -255,7 +255,6 @@ end
 function MySQLOODriver:escape(val, dataType)
     -- This function is now mainly a fallback for query_builder when NOT using prepared statements
     -- (which shouldn't happen anymore in the new parameterized architecture, but kept for legacy/safety)
-    local Types = self.db_instance.Types
     if val == nil then return "NULL", nil end
 
     local str_val = tostring(val)
@@ -273,7 +272,7 @@ local function fallbackToSQLite(instance)
     if instance.db_instance.driver.connect then
         instance.db_instance.driver:connect(instance.db_instance.config, function()
             instance.db_instance._ready = true
-            local Migrator = include("spectrumdb/migrator.lua") or require("spectrumdb.migrator")
+            local Migrator = include("spectrumdb/migrator.lua")
             if Migrator and Migrator.runAll then
                 Migrator.runAll(instance.db_instance, instance.db_instance._pendingModels)
             end
@@ -287,8 +286,8 @@ function MySQLOODriver:connect(config, onReady, onError)
     onReady = onReady or function() end
     onError = onError or function(err) self.db_instance.logger:error("MySQLOO Connect Error", err.message) end
 
-    if not mysqloo then
-        self.db_instance.logger:error("mysqloo module is not installed or loaded.")
+    if not ensureMySQLOO() then
+        self.db_instance.logger:error("mysqloo binary module could not be loaded (missing garrysmod/lua/bin/gmsv_mysqloo_*.dll?).")
         if config.fallbackToSQLite ~= false then
             fallbackToSQLite(self)
         else

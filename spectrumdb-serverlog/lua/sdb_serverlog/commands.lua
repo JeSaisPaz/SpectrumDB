@@ -28,7 +28,7 @@ local function reply(ply, msg)
     if IsValid(ply) then
         ply:ChatPrint("[ServerLog] " .. msg)
     else
-        print("[ServerLog] " .. msg)
+        MsgN("[ServerLog] " .. msg)
     end
 end
 

@@ -1,5 +1,5 @@
 local Migrator = {}
-local SchemaMigrator = include("spectrumdb/schema_migrator.lua") or require("spectrumdb.schema_migrator")
+local SchemaMigrator = include("spectrumdb/schema_migrator.lua")
 
 -- Quand un modele declare une migration en version 1, c'est elle qui cree la
 -- table. Generer le schema en plus la creerait une premiere fois, puis le
@@ -14,10 +14,10 @@ end
 
 function Migrator.getAppliedVersionSync(db, modelName)
     db.driver:executeSync("CREATE TABLE IF NOT EXISTS _spectrumdb_migrations (model_name TEXT PRIMARY KEY, version INTEGER, applied_at INTEGER)")
-    
+
     local escapedName, err = db.driver:escape(modelName, db.Types.STRING)
     if err then error("Escape error: " .. err.message) end
-    
+
     local res = db.driver:executeSync("SELECT version FROM _spectrumdb_migrations WHERE model_name = " .. escapedName)
     if not res or #res == 0 then
         return 0
@@ -34,7 +34,7 @@ function Migrator.run(db, modelDef, isUrgent)
 
     local modelName = modelDef.name
     local currentVersion = Migrator.getAppliedVersionSync(db, modelName)
-    
+
     if currentVersion == 0 then
         if not creationOwnedByMigration(modelDef) then
             local schemaSql, err = SchemaMigrator.generate(db.driver, modelName, modelDef.schema)
@@ -46,7 +46,7 @@ function Migrator.run(db, modelDef, isUrgent)
             db.logger:error("Auto-migration diff failed for " .. modelName, err)
         end)
     end
-    
+
     for v = currentVersion + 1, modelDef.version do
         local script = modelDef.migrations and modelDef.migrations[v]
         if not script then
@@ -62,12 +62,12 @@ function Migrator.run(db, modelDef, isUrgent)
         }
 
         db.driver:executeSync("BEGIN TRANSACTION")
-        
+
         local ok, err = pcall(function()
             script(migrate_db)
             local escapedName, escapeErr = db.driver:escape(modelName, db.Types.STRING)
             if escapeErr then error("Escape error: " .. escapeErr.message) end
-            
+
             migrate_db:exec(([[
                 INSERT OR REPLACE INTO _spectrumdb_migrations (model_name, version, applied_at)
                 VALUES (%s, %d, %d)
@@ -85,30 +85,31 @@ end
 
 function Migrator.runAll(db, pendingModels)
     if #pendingModels == 0 then return end
-    
+
     local function processNextModel(index)
         if index > #pendingModels then
             db.logger:info("All pending migrations have been applied successfully.")
             return
         end
-        
+
         local modelDef = pendingModels[index]
         local modelName = modelDef.name
-        
-        local function executeAsync(sql, txKey, onSuccess, onError)
-            db:execute(sql, {}, txKey, onSuccess, onError, 1) -- 1 = urgent priority
+
+        -- `queryStr`, not `sql`: `sql` is GLua's SQLite library global.
+        local function executeAsync(queryStr, txKey, onSuccess, onError)
+            db:execute(queryStr, {}, txKey, onSuccess, onError, 1) -- 1 = urgent priority
         end
-        
+
         executeAsync("CREATE TABLE IF NOT EXISTS _spectrumdb_migrations (model_name TEXT PRIMARY KEY, version INTEGER, applied_at INTEGER)", "MIGRATION_INIT", function()
             local escapedName, escErr = db.driver:escape(modelName, db.Types.STRING)
             if escErr then db.logger:error("Migration escape error", escErr) return end
-            
+
             executeAsync("SELECT version FROM _spectrumdb_migrations WHERE model_name = " .. escapedName, "MIGRATION_INIT", function(res)
                 local currentVersion = 0
                 if res and #res > 0 then
                     currentVersion = tonumber(res[1].version) or 0
                 end
-                
+
                 local function processMigrations()
                     local v = currentVersion + 1
                     local function processVersion()
@@ -116,13 +117,13 @@ function Migrator.runAll(db, pendingModels)
                             processNextModel(index + 1)
                             return
                         end
-                        
+
                         local script = modelDef.migrations and modelDef.migrations[v]
                         if not script then
                             db.logger:error(string.format("SpectrumDB: migration manquante pour %s, version %d", modelName, v))
                             return
                         end
-                        
+
                         local txKey = "MIGRATE_" .. modelName .. "_v" .. tostring(v)
                         executeAsync("BEGIN", txKey, function()
                             local asyncExecQueue = {}
@@ -131,7 +132,7 @@ function Migrator.runAll(db, pendingModels)
                                     table.insert(asyncExecQueue, sql_str)
                                 end
                             }
-                            
+
                             local ok, err = pcall(function() script(migrate_db) end)
                             if not ok then
                                 executeAsync("ROLLBACK", txKey, function()
@@ -139,12 +140,12 @@ function Migrator.runAll(db, pendingModels)
                                 end)
                                 return
                             end
-                            
+
                             table.insert(asyncExecQueue, ([[
                                 REPLACE INTO _spectrumdb_migrations (model_name, version, applied_at)
                                 VALUES (%s, %d, %d)
                             ]]):format(escapedName, v, os.time()))
-                            
+
                             local function processStep(stepIndex)
                                 if stepIndex > #asyncExecQueue then
                                     executeAsync("COMMIT", txKey, function()
@@ -153,7 +154,7 @@ function Migrator.runAll(db, pendingModels)
                                     end)
                                     return
                                 end
-                                
+
                                 executeAsync(asyncExecQueue[stepIndex], txKey, function()
                                     processStep(stepIndex + 1)
                                 end, function(execErr)
@@ -162,13 +163,13 @@ function Migrator.runAll(db, pendingModels)
                                     end)
                                 end)
                             end
-                            
+
                             processStep(1)
                         end)
                     end
                     processVersion()
                 end
-                
+
                 if currentVersion == 0 then
                     if creationOwnedByMigration(modelDef) then
                         processMigrations()
@@ -191,7 +192,7 @@ function Migrator.runAll(db, pendingModels)
             end)
         end)
     end
-    
+
     processNextModel(1)
 end
 

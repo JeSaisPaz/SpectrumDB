@@ -8,4 +8,4 @@ SDB_Economy = SDB_Economy or {}
 include("sdb_economy/models.lua")
 include("sdb_economy/commands.lua")
 
-print("[SpectrumDB Economy] Loaded (sdb_balance, sdb_pay, sdb_grant, sdb_take, sdb_richest).")
+MsgN("[SpectrumDB Economy] Loaded (sdb_balance, sdb_pay, sdb_grant, sdb_take, sdb_richest).")

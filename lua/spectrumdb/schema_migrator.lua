@@ -4,7 +4,7 @@ local function generateColumnDef(driver, colName, fieldSchema)
     local dialect = driver.dialect
     local Types = driver.db_instance and driver.db_instance.Types or driver.db.Types
     local colDef = { dialect.quoteIdent(colName) }
-    
+
     local typeStr = fieldSchema.type
     if dialect.booleanType and fieldSchema.type == Types.BOOLEAN then
         typeStr = dialect.booleanType
@@ -15,9 +15,9 @@ local function generateColumnDef(driver, colName, fieldSchema)
     elseif fieldSchema.type == Types.VECTOR or fieldSchema.type == Types.ANGLE then
         typeStr = "TEXT"
     end
-    
+
     table.insert(colDef, typeStr)
-    
+
     if fieldSchema.primaryKey then
         if dialect.primaryKeyInline then
             table.insert(colDef, "PRIMARY KEY")
@@ -33,19 +33,19 @@ local function generateColumnDef(driver, colName, fieldSchema)
         if fieldSchema.required then
             table.insert(colDef, "NOT NULL")
         end
-        
+
         if fieldSchema.default ~= nil then
             local defType = fieldSchema.type
             local valStr, err = driver:escape(fieldSchema.default, defType)
             if err then return nil, err end
             table.insert(colDef, "DEFAULT " .. valStr)
         end
-        
+
         if fieldSchema.unique then
             table.insert(colDef, "UNIQUE")
         end
     end
-    
+
     return table.concat(colDef, " "), nil
 end
 
@@ -54,7 +54,7 @@ function SchemaMigrator.generate(driver, modelName, schema)
     local lines = {}
     local pks = {}
     local fks = {}
-    
+
     local keys = {}
     for k in pairs(schema) do table.insert(keys, k) end
     table.sort(keys, function(a, b)
@@ -62,21 +62,21 @@ function SchemaMigrator.generate(driver, modelName, schema)
         if b == "id" then return false end
         return a < b
     end)
-    
+
     for _, colName in ipairs(keys) do
         local fieldSchema = schema[colName]
         local colDefStr, err = generateColumnDef(driver, colName, fieldSchema)
         if err then return nil, err end
         table.insert(lines, colDefStr)
-        
+
         if fieldSchema.primaryKey and not dialect.primaryKeyInline then
             table.insert(pks, dialect.quoteIdent(colName))
         end
-        
+
         if fieldSchema.references then
             local targetModelName, targetFieldName = string.match(fieldSchema.references, "([%w_]+)%.([%w_]+)")
             if targetModelName and targetFieldName then
-                local fk = string.format("FOREIGN KEY (%s) REFERENCES %s(%s)", 
+                local fk = string.format("FOREIGN KEY (%s) REFERENCES %s(%s)",
                     dialect.quoteIdent(colName),
                     dialect.quoteIdent(targetModelName),
                     dialect.quoteIdent(targetFieldName)
@@ -88,45 +88,46 @@ function SchemaMigrator.generate(driver, modelName, schema)
             end
         end
     end
-    
+
     if #pks > 0 then
         table.insert(lines, "PRIMARY KEY (" .. table.concat(pks, ", ") .. ")")
     end
-    
+
     if dialect.supportsForeignKeys then
         for _, fk in ipairs(fks) do
             table.insert(lines, fk)
         end
     end
-    
-    local sql = string.format("CREATE TABLE IF NOT EXISTS %s (\n  %s\n)", 
-        dialect.quoteIdent(modelName), 
+
+    -- Not named `sql`: that is GLua's SQLite library global.
+    local query = string.format("CREATE TABLE IF NOT EXISTS %s (\n  %s\n)",
+        dialect.quoteIdent(modelName),
         table.concat(lines, ",\n  ")
     )
-    return sql, nil
+    return query, nil
 end
 
 function SchemaMigrator.generateAlterAddColumn(driver, modelName, colName, fieldSchema)
     local dialect = driver.dialect
     local colDef, err = generateColumnDef(driver, colName, fieldSchema)
     if err then return nil, err end
-    local sql = string.format("ALTER TABLE %s ADD COLUMN %s", 
+    local query = string.format("ALTER TABLE %s ADD COLUMN %s",
         dialect.quoteIdent(modelName),
         colDef
     )
-    return sql, nil
+    return query, nil
 end
 
 function SchemaMigrator.diff(db, modelName, schema, onSuccess, onError)
     local driverName = string.lower(db.config.driver or "sqlite")
-    
+
     local query_str
     if driverName == "sqlite" then
         query_str = "PRAGMA table_info(" .. db.driver.dialect.quoteIdent(modelName) .. ")"
     else
         query_str = "SHOW COLUMNS FROM " .. db.driver.dialect.quoteIdent(modelName)
     end
-    
+
     -- Priority 1 for migrations
     db:execute(query_str, {}, nil, function(rows)
         local existingColumns = {}
@@ -136,35 +137,35 @@ function SchemaMigrator.diff(db, modelName, schema, onSuccess, onError)
                 existingColumns[colName] = true
             end
         end
-        
+
         local missingColumns = {}
         for colName, _ in pairs(schema) do
             if not existingColumns[colName] then
                 table.insert(missingColumns, colName)
             end
         end
-        
+
         if #missingColumns == 0 then
             if onSuccess then onSuccess() end
             return
         end
-        
+
         local queries = {}
         for _, colName in ipairs(missingColumns) do
-            local sql, err = SchemaMigrator.generateAlterAddColumn(db.driver, modelName, colName, schema[colName])
+            local query, err = SchemaMigrator.generateAlterAddColumn(db.driver, modelName, colName, schema[colName])
             if err then
                 if onError then onError(err) end
                 return
             end
-            table.insert(queries, sql)
+            table.insert(queries, query)
         end
-        
+
         local function executeNext(index)
             if index > #queries then
                 if onSuccess then onSuccess() end
                 return
             end
-            
+
             db.logger:info("Auto-migrating " .. modelName .. ": " .. queries[index])
             db:execute(queries[index], {}, nil, function()
                 executeNext(index + 1)
@@ -172,9 +173,9 @@ function SchemaMigrator.diff(db, modelName, schema, onSuccess, onError)
                 if onError then onError(err) end
             end, 1)
         end
-        
+
         executeNext(1)
-        
+
     end, onError, 1)
 end
 

@@ -34,7 +34,7 @@ local function reply(ply, msg)
     if IsValid(ply) then
         ply:ChatPrint("[Economy] " .. msg)
     else
-        print("[Economy] " .. msg)
+        MsgN("[Economy] " .. msg)
     end
 end
 
