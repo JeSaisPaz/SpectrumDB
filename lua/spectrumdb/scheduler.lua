@@ -145,7 +145,11 @@ function Scheduler:scheduleTick()
     if not self.scheduled and not self.running then
         self.scheduled = true
         if timer and timer.Simple then
-            timer.Simple(0, function() self:processQueue() end)
+            -- Allocated once per scheduler rather than once per tick.
+            if not self._tickFn then
+                self._tickFn = function() self:processQueue() end
+            end
+            timer.Simple(0, self._tickFn)
         else
             -- Fallback if no timer (e.g. tests without mock)
             self:processQueue()

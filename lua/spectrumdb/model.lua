@@ -308,6 +308,33 @@ local function taskMeta(model, isWrite)
     return { tables = { [model.name] = true }, isWrite = isWrite }
 end
 
+-- Cache key data used to be built with `..` inside a loop, allocating a fresh
+-- string per binding. One table.concat allocates once. Include names are sorted
+-- because pairs() order is not stable, and an unstable cache key is a cache
+-- miss wearing a disguise.
+function Model._buildCacheKeyData(sql_str, bindings, include)
+    local parts = { sql_str }
+
+    if bindings then
+        for i = 1, #bindings do
+            parts[#parts + 1] = ":"
+            parts[#parts + 1] = tostring(bindings[i].value)
+        end
+    end
+
+    if include then
+        local names = {}
+        for name in pairs(include) do names[#names + 1] = name end
+        table.sort(names)
+        for i = 1, #names do
+            parts[#parts + 1] = "+inc:"
+            parts[#parts + 1] = names[i]
+        end
+    end
+
+    return table.concat(parts)
+end
+
 -- `contains` compiles to LIKE '%value%'. No SQL engine can use an index for a
 -- leading wildcard, so this is a full table scan -- on SQLite that means the
 -- main thread is blocked for its whole duration.
@@ -449,17 +476,6 @@ function Model:findUnique(args, onSuccess, onError)
 
     local sql_str = string.format("SELECT %s FROM %s %s LIMIT 1", select_cols, self.name, where_sql)
     
-    -- Serialize intent for cache
-    local cacheKeyData = sql_str
-    if bindings and #bindings > 0 then
-        for _, b in ipairs(bindings) do cacheKeyData = cacheKeyData .. ":" .. tostring(b.value) end
-    end
-    -- Add include depth to cache key
-    if args.include then
-        for k, _ in pairs(args.include) do cacheKeyData = cacheKeyData .. "+inc:" .. k end
-    end
-    
-    local cacheKey = self.db.cache:buildKey(self.name, "query", cacheKeyData)
 
     -- Fetches the raw row (pre-instance). This is what gets cached/deduped -- never a
     -- live ModelInstance -- because instances are mutable (assigning a field writes
@@ -487,6 +503,11 @@ function Model:findUnique(args, onSuccess, onError)
     if self._txKey or not self.db.config.enableCache or args.include or args.cache == false then
         fallbackFunc(function(rawRow) buildResult(rawRow, onSuccess, onError) end, onError)
     else
+        -- Built here, not above: a bypassed query (transaction, include,
+        -- cache = false, caching off) would otherwise pay for a key nobody reads.
+        local cacheKey = self.db.cache:buildKey(self.name, "query",
+            Model._buildCacheKeyData(sql_str, bindings, args.include))
+
         self.db.cache:dedupeAndCache(cacheKey, self.db.config.CacheTTL, fallbackFunc, function(rawRow)
             buildResult(rawRow, onSuccess, onError)
         end, onError)
@@ -529,16 +550,6 @@ function Model:findMany(args, onSuccess, onError)
     
     local sql_str = string.format("SELECT %s FROM %s %s %s %s", select_cols, self.name, where_sql, order_sql, limit_sql)
     
-    -- Serialize intent for cache
-    local cacheKeyData = sql_str
-    if bindings and #bindings > 0 then
-        for _, b in ipairs(bindings) do cacheKeyData = cacheKeyData .. ":" .. tostring(b.value) end
-    end
-    if args.include then
-        for k, _ in pairs(args.include) do cacheKeyData = cacheKeyData .. "+inc:" .. k end
-    end
-    
-    local cacheKey = self.db.cache:buildKey(self.name, "query", cacheKeyData)
 
     -- Same reasoning as findUnique: cache/dedupe the raw rows, not live instances.
     local function fallbackFunc(cbSuccess, cbError)
@@ -562,6 +573,11 @@ function Model:findMany(args, onSuccess, onError)
     if self._txKey or not self.db.config.enableCache or args.include or args.cache == false then
         fallbackFunc(function(rawRows) buildResult(rawRows, onSuccess, onError) end, onError)
     else
+        -- Built here, not above: a bypassed query (transaction, include,
+        -- cache = false, caching off) would otherwise pay for a key nobody reads.
+        local cacheKey = self.db.cache:buildKey(self.name, "query",
+            Model._buildCacheKeyData(sql_str, bindings, args.include))
+
         self.db.cache:dedupeAndCache(cacheKey, self.db.config.CacheTTL, fallbackFunc, function(rawRows)
             buildResult(rawRows, onSuccess, onError)
         end, onError)

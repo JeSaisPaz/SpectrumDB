@@ -2070,3 +2070,27 @@ describe("Chunked reads (findEach)", function()
         assert_eq(failure.code, "SPECTRUM_VALIDATION_ERROR", "Refusal must use the validation error code")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- CACHE KEY CONSTRUCTION
+--------------------------------------------------------------------------------
+describe("Cache key construction", function()
+    local Model = include("spectrumdb/model.lua")
+
+    it("serializes bindings in order", function()
+        local key = Model._buildCacheKeyData("SELECT * FROM T WHERE a = ? AND b = ?", {
+            { value = 5 }, { value = "x" }
+        }, nil)
+        assert_eq(key, "SELECT * FROM T WHERE a = ? AND b = ?:5:x", "Bindings must append in order")
+    end)
+
+    it("is stable regardless of include iteration order", function()
+        local first = Model._buildCacheKeyData("SELECT 1", nil, { alpha = true, beta = true })
+        local second = Model._buildCacheKeyData("SELECT 1", nil, { beta = true, alpha = true })
+        assert_eq(first, second, "Include keys must be sorted so the same query maps to the same cache key")
+    end)
+
+    it("handles the no-bindings, no-include case", function()
+        assert_eq(Model._buildCacheKeyData("SELECT 1", nil, nil), "SELECT 1", "A bare statement is its own key data")
+    end)
+end)
