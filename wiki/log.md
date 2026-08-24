@@ -34,3 +34,10 @@ All development milestones, research insights, and major structural changes are 
 - **N+1 Performance Fix**: Rewrote `loadIncludes` to batch relational fetches using the `IN (...)` operator, dropping 100+ queries down to 2 queries for heavy relationships.
 - **Addon Integration Guide**: Documented the cross-addon registry in `Addon-Integration-Guide.md`.
 - **Planned Work**: Drafted implementation plans for chunked `UNION ALL` eager loading limits, and TMySQL4/Connection Pooling integration.
+
+## [2026-08-24] audit | Performance & Honesty Audit
+- **Cache**: per-model key index, so a write no longer scans the whole store (`cache.lua`). Bounded with `CacheMaxEntries` (default 5000) and FIFO eviction. Generation fencing stops a read that raced a write from caching its pre-write result. New per-query opt-out `cache = false`.
+- **Transactions**: the lock is now scoped to the tables a transaction declares (`db:transaction({ tables = { ... } }, func)`), and that declaration is enforced -- an undeclared write fails with `SPECTRUM_VALIDATION_ERROR` and aborts. MySQL transactions are pinned to a single pool connection instead of round-robining their statements across it. `TransactionTimeout` (default 5s) rolls back a transaction that never commits.
+- **Scheduler**: per-statement cost tracking (`query_stats.lua`) with the tick budget checked *before* dispatch; one-shot warnings for unindexable `contains` filters and main-thread stalls; `Model:findEach` for chunked reads of large tables.
+- **Fixed in passing**: a `BEGIN` issued through `rawQuery` locked the scheduler permanently (its own `ROLLBACK` was deferred forever); `releaseTransactionLock` merged deferred work without waking the scheduler.
+- **Docs**: the "never freeze" and blanket "native prepared statements" claims are gone. `db:capabilities()` reports what each driver actually does, and the measured per-query overhead (~10.5us) is published in the README.

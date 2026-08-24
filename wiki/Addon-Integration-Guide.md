@@ -93,4 +93,4 @@ end
 1. **Zero Configuration for Addon Users**: Server owners only type their MySQL credentials **once** in the core file. All SpectrumDB-compatible addons automatically inherit the connection!
 2. **Unified Migrations**: When the server boots, the single `main` SpectrumDB instance handles all table creations and migrations sequentially for every addon.
 3. **Shared Deduplication**: If Addon A and Addon B both fetch the same User simultaneously, SpectrumDB merges the request into a single query!
-4. **Shared Tick Budget**: All addons share the same 5ms Tick Budget, meaning 100 installed addons will never freeze the server thread during a spike.
+4. **Shared Tick Budget**: All addons share one 5ms tick budget, so 100 installed addons cannot each burn a frame's worth of queries. The budget bounds how much work is *started* per tick; it cannot shorten a query already running, so on SQLite one badly indexed statement still blocks the frame no matter how many addons are installed.

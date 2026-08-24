@@ -114,6 +114,16 @@ function SpectrumDB:getModel(modelName)
     return self.models[modelName]
 end
 
+-- What the active driver can actually do. Documentation and addons should ask
+-- this rather than assume; the answers differ per driver (see README).
+function SpectrumDB:capabilities()
+    return self.driver.capabilities or {
+        nativePrepared = false,
+        concurrentSessions = false,
+        blocksMainThread = true
+    }
+end
+
 -- Internal API for models and transactions. `meta` describes the task's table
 -- footprint so the scheduler can lock per-table (see scheduler.lua).
 function SpectrumDB:execute(query_str, bindings, txKey, onSuccess, onError, priority, meta)

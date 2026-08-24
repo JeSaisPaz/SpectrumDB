@@ -34,7 +34,7 @@ When you call `User:findUnique({ where = { id = 1 } })`, SpectrumDB generates an
 
 All queries leaving the ORM are sent to the **Scheduler**. The Scheduler manages the execution queue based on a strict `SysTime()` budget.
 
-- **Tick Budgeting**: By default, the Scheduler is allowed to process database tasks for up to **5 milliseconds** per server tick. If the queue is massive, it executes what it can within 5ms and pauses, pushing the remainder to the next frame. This guarantees your server will never freeze during a database spike.
+- **Tick Budgeting**: The Scheduler dispatches database tasks for up to **5 milliseconds** per tick (`MaxExecutionTimePerTick`). If the queue is larger than that, the remainder moves to the next frame. Before starting a task the Scheduler compares its measured average cost against the budget and gives it a fresh tick if it alone exceeds one, so the worst overshoot is a single query rather than a whole backlog. A statement that exceeds the budget on its own still runs -- deferring it forever would be worse -- so on SQLite, where `sql.Query` is synchronous, a slow statement blocks the main thread for its full duration. Use `Model:findEach` for large reads.
 - **Priority System** (lower number wins, matching `scheduler.lua`):
   - *Priority 0*: Transactions and atomic commits.
   - *Priority 1*: Everything else by default — reads, inserts, updates, deletes.
@@ -45,4 +45,17 @@ All queries leaving the ORM are sent to the **Scheduler**. The Scheduler manages
 
 Transactions (`db:transaction()`) are highly privileged in the Execution Engine. 
 
-When a transaction begins, the Scheduler locks itself to that specific `txKey`. Any standard queries originating from outside the transaction are deferred and forced to wait. This ensures absolute atomicity and isolation, preventing race conditions even if the transaction spans multiple server ticks!
+When a transaction begins, the Scheduler locks itself to that specific `txKey`.
+How much it locks depends on what the transaction declared:
+
+- `db:transaction(func)` -- no declared write-set. Every query from outside the
+  transaction waits. Absolute isolation, maximum contention.
+- `db:transaction({ tables = { "Wallet" } }, func)` -- only `Wallet` is locked.
+  Reads on other tables run normally; writes on other tables run too, but only
+  on drivers reporting `concurrentSessions` (the MySQL pools), because SQLite's
+  single connection would fold a stray write into the open transaction.
+
+A declared write-set is enforced: writing to a table the transaction did not
+declare fails with `SPECTRUM_VALIDATION_ERROR` and rolls the transaction back.
+A transaction that never commits is rolled back after `TransactionTimeout`
+seconds (default 5). See [Transactions](Client-Transactions.md).

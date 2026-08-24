@@ -2094,3 +2094,41 @@ describe("Cache key construction", function()
         assert_eq(Model._buildCacheKeyData("SELECT 1", nil, nil), "SELECT 1", "A bare statement is its own key data")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- DOCUMENTED CLAIMS
+--------------------------------------------------------------------------------
+describe("Documented claims", function()
+    it("exposes driver capabilities as data", function()
+        local db = initTestDB()
+        local caps = db:capabilities()
+        assert_true(caps ~= nil, "capabilities() must return a table")
+        assert_false(caps.nativePrepared, "The SQLite driver has no prepare API")
+        assert_true(caps.blocksMainThread, "The SQLite driver runs on the main thread")
+        assert_false(caps.concurrentSessions, "The SQLite driver has one connection")
+    end)
+
+    it("no longer promises the server can never freeze", function()
+        for _, doc in ipairs({ "README.md", "wiki/Concepts-Execution-Engine.md", "wiki/Addon-Integration-Guide.md" }) do
+            local text = string.lower(readProjectFile(doc))
+            assert_true(string.find(text, "never freeze", 1, true) == nil, doc .. " still claims the server can never freeze")
+            assert_true(string.find(text, "never drop frames", 1, true) == nil, doc .. " still claims frames are never dropped")
+        end
+    end)
+
+    it("no longer claims native prepared statements for every driver", function()
+        local readme = readProjectFile("README.md")
+        assert_true(string.find(readme, "Native Prepared Statements (`database:prepare()`)", 1, true) == nil,
+            "README still makes the blanket prepared-statement claim")
+        assert_true(string.find(readme, "nativePrepared", 1, true) ~= nil,
+            "README must document the per-driver capability flags")
+    end)
+
+    it("publishes the measured per-query overhead", function()
+        local readme = readProjectFile("README.md")
+        assert_true(string.find(readme, "us/query", 1, true) ~= nil,
+            "README must state the measured overhead, not just describe it")
+        assert_true(string.find(readme, "fill in from the benchmark", 1, true) == nil,
+            "README must carry real numbers, not the placeholder")
+    end)
+end)

@@ -125,7 +125,7 @@ end)
 ```
 
 > [!WARNING]
-> While `rawQuery` properly uses Native Prepared Statements for safety, it entirely bypasses the SpectrumDB Deduplication Cache! Use it sparingly to avoid server lag.
+> `rawQuery` escapes and binds values through the active driver, so it is safe against injection -- natively prepared on mysqloo, escaped and interpolated on SQLite. It bypasses the deduplication cache entirely, and because SpectrumDB cannot know which tables a raw statement touches, it is also deferred conservatively whenever any transaction is open. Use it sparingly.
 
 ## Bypassing the cache for a single query
 

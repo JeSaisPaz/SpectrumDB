@@ -127,12 +127,11 @@ function TMySQL4Driver:execute(query_str, bindings, onSuccess, onError, opts)
         end
     end
 
-    if bindings and #bindings > 0 then
-        -- Native prepared statements via db:Prepare
-        -- tmysql4 requires preparing first, then running
-        -- We can dynamically prepare and run, but preparing the same string multiple times
-        -- is usually handled gracefully by the module or we can just db:Prepare it every time.
-        -- tmysql4's db:Prepare(query) returns a Statement object
+    if bindings and #bindings > 0 and conn.Prepare then
+        -- Prepared statements via db:Prepare, when the loaded build offers it.
+        -- Prepare is not part of tmysql4's documented surface, so we probe for
+        -- it rather than assume; capabilities.nativePrepared reports what we
+        -- found (see connect()).
         local stmt = conn:Prepare(query_str)
         if not stmt then
             onError({
@@ -193,6 +192,24 @@ function TMySQL4Driver:execute(query_str, bindings, onSuccess, onError, opts)
 
         -- Run prepared statement
         stmt:Run(params, onQueryCompleted)
+    elseif bindings and #bindings > 0 then
+        -- This build has no Prepare. Fall back to server-side escaping via
+        -- conn:Escape (see TMySQL4Driver:escape) -- injection-safe, but not a
+        -- prepared statement, and capabilities.nativePrepared says so.
+        local index = 0
+        local escapeErr = nil
+        local finalSql = string.gsub(query_str, "%?", function()
+            index = index + 1
+            local binding = bindings[index]
+            if not binding then return "NULL" end
+
+            local escaped, err = self:escape(binding.value, binding.type)
+            if err then escapeErr = err return "NULL" end
+            return escaped
+        end)
+
+        if escapeErr then onError(escapeErr) return end
+        conn:Query(finalSql, onQueryCompleted)
     else
         conn:Query(query_str, onQueryCompleted)
     end
@@ -334,6 +351,11 @@ function TMySQL4Driver:connect(config, onReady, onError)
         else
             slot.conn = conn
             connectedCount = connectedCount + 1
+
+            -- Report what this build actually supports instead of claiming it.
+            if conn.Prepare then
+                self.capabilities.nativePrepared = true
+            end
         end
     end
 
