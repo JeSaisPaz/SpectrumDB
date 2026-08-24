@@ -4,7 +4,8 @@ Cache.__index = Cache
 function Cache.new(db)
     local instance = setmetatable({}, Cache)
     instance.db = db
-    instance.store = {}
+    instance.store = {}   -- key -> { value = any, expiresAt = number }
+    instance.index = {}   -- modelName -> { query = { [key] = true }, id = { [key] = true } }
     instance.pending = {}
     return instance
 end
@@ -15,36 +16,64 @@ function Cache:buildKey(modelName, keyType, identifier)
     return string.format("%s:%s:%s", modelName, keyType, tostring(identifier))
 end
 
+-- Keys are "<model>:<keyType>:<identifier>". The identifier is a serialized
+-- statement and may itself contain colons; the model name and key type never do.
+local function splitKey(key)
+    return string.match(key, "^([^:]+):([^:]+):")
+end
+
+function Cache:_bucket(modelName, keyType, create)
+    local model = self.index[modelName]
+    if not model then
+        if not create then return nil end
+        model = { query = {}, id = {} }
+        self.index[modelName] = model
+    end
+    return model[keyType]
+end
+
+function Cache:remove(key)
+    if self.store[key] == nil then return end
+    self.store[key] = nil
+
+    local modelName, keyType = splitKey(key)
+    if modelName then
+        local bucket = self:_bucket(modelName, keyType, false)
+        if bucket then bucket[key] = nil end
+    end
+end
+
+function Cache:keyCount(modelName)
+    local model = self.index[modelName]
+    if not model then return 0 end
+
+    local n = 0
+    for _ in pairs(model.query) do n = n + 1 end
+    for _ in pairs(model.id) do n = n + 1 end
+    return n
+end
+
 function Cache:invalidate(modelName, identifier)
-    -- Always flush wildcards/general queries for this model
-    -- General queries are prefixed with "ModelName:query:"
-    local queryPrefix = string.format("%s:query:", modelName)
-    local toRemove = {}
-    
-    for k, _ in pairs(self.store) do
-        if string.sub(k, 1, #queryPrefix) == queryPrefix then
-            table.insert(toRemove, k)
-        end
+    local model = self.index[modelName]
+    if not model then return end
+
+    -- A cached query result can depend on any row of the model, so any write
+    -- flushes every query key for that model. Crucially this walks only this
+    -- model's keys -- never the whole store.
+    for key in pairs(model.query) do
+        self.store[key] = nil
+        model.query[key] = nil
     end
-    
-    -- If a specific row identifier is provided, flush its specific cache
-    if identifier then
-        local rowKey = self:buildKey(modelName, "id", identifier)
-        if self.store[rowKey] then
-            table.insert(toRemove, rowKey)
-        end
+
+    if identifier ~= nil then
+        -- Targeted write: only the affected row leaves the row cache.
+        self:remove(self:buildKey(modelName, "id", identifier))
     else
-        -- If no specific identifier, it's a mass update/delete, flush everything for this model
-        local idPrefix = string.format("%s:id:", modelName)
-        for k, _ in pairs(self.store) do
-            if string.sub(k, 1, #idPrefix) == idPrefix then
-                table.insert(toRemove, k)
-            end
+        -- Mass update/delete: we do not know which rows changed.
+        for key in pairs(model.id) do
+            self.store[key] = nil
+            model.id[key] = nil
         end
-    end
-    
-    for _, k in ipairs(toRemove) do
-        self.store[k] = nil
     end
 end
 
@@ -54,17 +83,27 @@ function Cache:get(key)
         return entry.value
     end
     if entry then
-        self.store[key] = nil
+        self:remove(key)
     end
     return nil
 end
 
 function Cache:set(key, value, ttl)
     ttl = ttl or self.db.config.CacheTTL or 5 -- 5 seconds default TTL
+
+    local modelName, keyType = splitKey(key)
+    if not modelName or (keyType ~= "query" and keyType ~= "id") then
+        -- Refuse keys invalidate() could never reach; a silently unreachable
+        -- cache entry is worse than a cache miss.
+        return false
+    end
+
     self.store[key] = {
         value = value,
         expiresAt = SysTime() + ttl
     }
+    self:_bucket(modelName, keyType, true)[key] = true
+    return true
 end
 
 -- Core Orchestration: Deduplication + Caching
@@ -75,24 +114,24 @@ function Cache:dedupeAndCache(key, ttl, fallbackFunc, onSuccess, onError)
         if onSuccess then onSuccess(cachedValue) end
         return
     end
-    
+
     -- 2. Check Pending (Deduplication within the same tick)
     if self.pending[key] then
         if onSuccess then table.insert(self.pending[key].successListeners, onSuccess) end
         if onError then table.insert(self.pending[key].errorListeners, onError) end
         return
     end
-    
+
     -- 3. Execute Fallback intent
     self.pending[key] = {
         successListeners = { onSuccess },
         errorListeners = { onError }
     }
-    
+
     fallbackFunc(function(result)
         -- Cache the result before answering listeners
         self:set(key, result, ttl)
-        
+
         local listeners = self.pending[key].successListeners
         self.pending[key] = nil
         for _, cb in ipairs(listeners) do

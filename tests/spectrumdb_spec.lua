@@ -1022,3 +1022,56 @@ describe("Audit Fixes: Cache Immutability", function()
         assert_true(first ~= second, "Each caller should get its own instance, not a shared one")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- CACHE INVALIDATION INDEX
+--------------------------------------------------------------------------------
+describe("Cache invalidation index", function()
+    it("flushes only the written model's keys", function()
+        local db = initTestDB()
+        local cache = db.cache
+
+        cache:set(cache:buildKey("Alpha", "query", "SELECT 1"), { 1 })
+        cache:set(cache:buildKey("Alpha", "id", 7), { 7 })
+        cache:set(cache:buildKey("Beta", "query", "SELECT 2"), { 2 })
+
+        cache:invalidate("Alpha")
+
+        assert_true(cache:get(cache:buildKey("Alpha", "query", "SELECT 1")) == nil, "Alpha query key should be flushed")
+        assert_true(cache:get(cache:buildKey("Alpha", "id", 7)) == nil, "Alpha id key should be flushed")
+        assert_true(cache:get(cache:buildKey("Beta", "query", "SELECT 2")) ~= nil, "Beta key must survive")
+        assert_eq(cache:keyCount("Alpha"), 0, "Alpha index must be empty after invalidate")
+        assert_eq(cache:keyCount("Beta"), 1, "Beta index must be untouched")
+    end)
+
+    it("keeps sibling rows when a single row is invalidated", function()
+        local db = initTestDB()
+        local cache = db.cache
+
+        cache:set(cache:buildKey("Gamma", "id", 1), { 1 })
+        cache:set(cache:buildKey("Gamma", "id", 2), { 2 })
+
+        cache:invalidate("Gamma", 1)
+
+        assert_true(cache:get(cache:buildKey("Gamma", "id", 1)) == nil, "Row 1 should be flushed")
+        assert_true(cache:get(cache:buildKey("Gamma", "id", 2)) ~= nil, "Row 2 should survive a targeted invalidate")
+    end)
+
+    it("does not walk unrelated models on invalidate", function()
+        local db = initTestDB()
+        local cache = db.cache
+
+        for i = 1, 4000 do
+            cache:set(cache:buildKey("Bulk", "query", i), i)
+        end
+        cache:set(cache:buildKey("Tiny", "query", "x"), 1)
+
+        local started = os.clock()
+        cache:invalidate("Tiny")
+        local elapsed = os.clock() - started
+
+        -- A whole-store scan here would touch 4001 keys. Indexed, it touches 1.
+        assert_true(elapsed < 0.01, "invalidate() must not scan the whole store; took " .. tostring(elapsed) .. "s")
+        assert_eq(cache:keyCount("Bulk"), 4000, "Bulk keys must be untouched")
+    end)
+end)
