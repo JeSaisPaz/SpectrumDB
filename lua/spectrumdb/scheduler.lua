@@ -350,6 +350,12 @@ function Scheduler:processQueue()
             local slowThreshold = self.db.config.SlowQueryThreshold or 0.05
             if duration > slowThreshold then
                 self.db.logger:warn(string.format("Slow query detected (%.2fms): %s", duration * 1000, task.sql))
+                self.stats:warnOnce(
+                    "advice:" .. tostring(task.statsKey),
+                    string.format(
+                        "The statement above blocks the main thread for its whole duration on SQLite. Add an index on its filtered columns, or read it in chunks with Model:findEach. Statement shape: %s",
+                        tostring(task.statsKey)),
+                    self.db.logger)
             end
             
             -- Query Profiling: Event Hook

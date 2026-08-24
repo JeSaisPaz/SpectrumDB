@@ -1884,3 +1884,85 @@ describe("Predictive tick budgeting", function()
         assert_true(db.scheduler.stats:estimate(key) ~= nil, "Executing a query must record its cost")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- HEAVY QUERY WARNINGS
+--------------------------------------------------------------------------------
+describe("Heavy query warnings", function()
+    local function collectingDB()
+        local warnings = {}
+        local db = initTestDBWith({
+            logger = {
+                warn = function(msg) table.insert(warnings, msg) end,
+                info = function() end,
+                error = function() end
+            }
+        })
+        return db, warnings
+    end
+
+    local function defineScanModel(db)
+        local M = db:defineModel("Scan", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                name = { type = db.Types.STRING }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Scan (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+                end
+            }
+        })
+        timer.RunPending()
+        return M
+    end
+
+    local function countWarnings(warnings, needle)
+        local n = 0
+        for _, w in ipairs(warnings) do
+            if string.find(w, needle, 1, true) then n = n + 1 end
+        end
+        return n
+    end
+
+    it("warns once about a leading-wildcard LIKE", function()
+        sql.ClearMock()
+        local db, warnings = collectingDB()
+        local Scan = defineScanModel(db)
+
+        Scan:findMany({ where = { name = { contains = "abc" } } })
+        timer.RunPending()
+        Scan:findMany({ where = { name = { contains = "def" } } })
+        timer.RunPending()
+
+        assert_true(countWarnings(warnings, "cannot use an index") > 0, "A contains filter must be flagged as a full scan")
+        assert_eq(countWarnings(warnings, "cannot use an index"), 1, "The same advice must not be repeated for every call")
+    end)
+
+    it("attaches advice to a slow query the first time it is seen", function()
+        sql.ClearMock()
+        local db, warnings = collectingDB()
+        db.config.SlowQueryThreshold = 0
+
+        db:rawQuery("SELECT * FROM Slow", {}, 1)
+        timer.RunPending()
+
+        assert_true(countWarnings(warnings, "Slow query detected") > 0, "Slow queries must still be logged")
+        assert_true(countWarnings(warnings, "Model:findEach") > 0, "The advice must point at the chunked read API")
+    end)
+
+    it("does not repeat the advice for the same statement shape", function()
+        sql.ClearMock()
+        local db, warnings = collectingDB()
+        db.config.SlowQueryThreshold = 0
+
+        db:rawQuery("SELECT * FROM Slow WHERE id = 1", {}, 1)
+        timer.RunPending()
+        db:rawQuery("SELECT * FROM Slow WHERE id = 2", {}, 1)
+        timer.RunPending()
+
+        assert_eq(countWarnings(warnings, "Model:findEach"), 1, "Two statements of the same shape share one piece of advice")
+        assert_true(countWarnings(warnings, "Slow query detected") == 2, "The slow-query line itself still logs every time")
+    end)
+end)

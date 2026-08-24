@@ -308,6 +308,24 @@ local function taskMeta(model, isWrite)
     return { tables = { [model.name] = true }, isWrite = isWrite }
 end
 
+-- `contains` compiles to LIKE '%value%'. No SQL engine can use an index for a
+-- leading wildcard, so this is a full table scan -- on SQLite that means the
+-- main thread is blocked for its whole duration.
+local function warnOnUnindexableFilters(model, where)
+    if not where then return end
+
+    for field, filter in pairs(where) do
+        if type(filter) == "table" and filter.contains ~= nil then
+            model.db.stats:warnOnce(
+                "contains:" .. model.name .. "." .. field,
+                string.format(
+                    "%s.%s uses `contains`, which compiles to LIKE '%%...%%' and cannot use an index. On large tables prefer an exact match, a prefix search, or Model:findEach.",
+                    model.name, field),
+                model.db.logger)
+        end
+    end
+end
+
 -- Transactional queries must always run at priority 0 to be dispatched while
 -- their own transaction holds the connection (see scheduler.lua). Outside a
 -- transaction, callers may opt a query into a lower priority (e.g. high-volume
@@ -421,6 +439,8 @@ function Model:findUnique(args, onSuccess, onError)
     onSuccess = onSuccess or function() end
     onError = onError or function(err) self.db.logger:error(err.message) end
 
+    warnOnUnindexableFilters(self, args and args.where)
+
     local where_sql, bindings, errW = QueryBuilder.buildWhere(self.db.driver, self.schema, args.where)
     if errW then onError(errW) return end
     
@@ -478,7 +498,9 @@ function Model:findMany(args, onSuccess, onError)
     onError = onError or function(err) self.db.logger:error(err.message) end
 
     args = args or {}
-    
+
+    warnOnUnindexableFilters(self, args.where)
+
     local where_sql, bindings, errW = QueryBuilder.buildWhere(self.db.driver, self.schema, args.where)
     if errW then onError(errW) return end
     
