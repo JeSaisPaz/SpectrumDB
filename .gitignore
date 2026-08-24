@@ -17,3 +17,8 @@ logs/
 # Operating system metadata
 .DS_Store
 Thumbs.db
+
+# Reference GLua re-telechargeable (~18 Mo, 6108 fichiers) : documentation
+# Garry's Mod recuperee par scrape_wiki.py, pas du code du projet.
+docs/
+scrape_wiki.py
