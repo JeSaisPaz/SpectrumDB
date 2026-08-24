@@ -34,7 +34,8 @@ end
 sql = {}
 local mock_db_tables = {}
 local mock_db_rows = {}
-local mock_last_error = nil
+local mock_last_error = nil      -- interrupteur : fait echouer TOUTES les requetes
+local mock_error_message = nil   -- message rapporte par sql.LastError()
 local mock_query_log = {}
 local mock_last_insert_id = nil
 
@@ -42,6 +43,7 @@ function sql.ClearMock()
     mock_db_tables = {}
     mock_db_rows = {}
     mock_last_error = nil
+    mock_error_message = nil
     mock_query_log = {}
     mock_last_insert_id = nil
 end
@@ -70,8 +72,19 @@ function sql.Query(query_str)
     if string.match(upper, "^CREATE TABLE") then
         local tableName = string.match(query_str, "CREATE TABLE IF NOT EXISTS%s+([%w_]+)") or string.match(query_str, "CREATE TABLE%s+([%w_]+)")
         if tableName then
+            -- Un vrai SQLite refuse un CREATE TABLE sans IF NOT EXISTS sur une
+            -- table existante. Ce mock l'acceptait, ce qui a masque pendant
+            -- longtemps un migrateur qui creait chaque table deux fois sur une
+            -- base vierge : la seconde creation echouait en production et
+            -- empechait tout modele de s'initialiser.
+            local tolerant = string.find(upper, "IF NOT EXISTS", 1, true) ~= nil
+            if mock_db_tables[tableName] and not tolerant then
+                mock_error_message = "table " .. tableName .. " already exists"
+                return false
+            end
+
             mock_db_tables[tableName] = true
-            mock_db_rows[tableName] = {}
+            mock_db_rows[tableName] = mock_db_rows[tableName] or {}
         end
         return nil
     elseif string.match(upper, "^INSERT") then
@@ -230,7 +243,7 @@ function sql.Query(query_str)
 end
 
 function sql.LastError()
-    return mock_last_error or "Unknown SQL error"
+    return mock_last_error or mock_error_message or "Unknown SQL error"
 end
 
 function sql.SQLStr(str)
@@ -2207,4 +2220,44 @@ describe("Compatibilite Lua 5.1", function()
 
         assert_eq(#offenders, 0, "Syntaxe incompatible :\n  " .. table.concat(offenders, "\n  "))
     end)
+end)
+
+--------------------------------------------------------------------------------
+-- MIGRATION SUR BASE VIERGE
+--------------------------------------------------------------------------------
+describe("Migration sur base vierge", function()
+    local function countCreates(tableName)
+        local n = 0
+        for _, q in ipairs(mock_query_log) do
+            if string.find(q, "CREATE TABLE", 1, true) and string.find(q, tableName, 1, true) then
+                n = n + 1
+            end
+        end
+        return n
+    end
+
+    it("ne cree pas la table deux fois quand une migration v1 la cree deja", function()
+        sql.ClearMock()
+        local db = initTestDB()
+
+        local ok, err = pcall(function()
+            db:defineModel("FreshOne", {
+                version = 1,
+                schema = {
+                    id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                    name = { type = db.Types.STRING }
+                },
+                migrations = {
+                    [1] = function(m)
+                        m:exec("CREATE TABLE FreshOne (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+                    end
+                }
+            })
+        end)
+        timer.RunPending()
+
+        assert_true(ok, "defineModel ne doit pas lever sur une base vierge : " .. tostring(err))
+        assert_eq(countCreates("FreshOne"), 1, "la table doit etre creee exactement une fois")
+    end)
+
 end)

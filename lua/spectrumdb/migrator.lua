@@ -1,6 +1,17 @@
 local Migrator = {}
 local SchemaMigrator = include("spectrumdb/schema_migrator.lua") or require("spectrumdb.schema_migrator")
 
+-- Quand un modele declare une migration en version 1, c'est elle qui cree la
+-- table. Generer le schema en plus la creerait une premiere fois, puis le
+-- CREATE TABLE du script echouerait sur "table already exists", la transaction
+-- serait annulee et defineModel leverait une erreur -- donc aucun modele ne
+-- pourrait s'initialiser sur une base vierge. Le faux moteur du banc ne
+-- protestait pas sur ce doublon ; un vrai SQLite si. Constate le 2026-08-24 sur
+-- un serveur GMod reel.
+local function creationOwnedByMigration(modelDef)
+    return modelDef.migrations ~= nil and modelDef.migrations[1] ~= nil
+end
+
 function Migrator.getAppliedVersionSync(db, modelName)
     db.driver:executeSync("CREATE TABLE IF NOT EXISTS _spectrumdb_migrations (model_name TEXT PRIMARY KEY, version INTEGER, applied_at INTEGER)")
     
@@ -25,9 +36,11 @@ function Migrator.run(db, modelDef, isUrgent)
     local currentVersion = Migrator.getAppliedVersionSync(db, modelName)
     
     if currentVersion == 0 then
-        local schemaSql, err = SchemaMigrator.generate(db.driver, modelName, modelDef.schema)
-        if err then error("Schema generation failed: " .. err.message) end
-        db.driver:executeSync(schemaSql)
+        if not creationOwnedByMigration(modelDef) then
+            local schemaSql, err = SchemaMigrator.generate(db.driver, modelName, modelDef.schema)
+            if err then error("Schema generation failed: " .. err.message) end
+            db.driver:executeSync(schemaSql)
+        end
     else
         SchemaMigrator.diff(db, modelName, modelDef.schema, function() end, function(err)
             db.logger:error("Auto-migration diff failed for " .. modelName, err)
@@ -157,6 +170,11 @@ function Migrator.runAll(db, pendingModels)
                 end
                 
                 if currentVersion == 0 then
+                    if creationOwnedByMigration(modelDef) then
+                        processMigrations()
+                        return
+                    end
+
                     local schemaSql, genErr = SchemaMigrator.generate(db.driver, modelName, modelDef.schema)
                     if genErr then db.logger:error("Schema generation failed", genErr) return end
                     executeAsync(schemaSql, "MIGRATION_INIT", function()
