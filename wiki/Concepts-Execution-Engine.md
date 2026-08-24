@@ -23,19 +23,23 @@ SpectrumDB introduces two core systems to solve these problems: the **Deduplicat
 
 When you call `User:findUnique({ where = { id = 1 } })`, SpectrumDB generates an *Intent Hash* based on the exact query parameters.
 
-- **In-flight Deduplication**: If another addon requests the exact same query within a 50ms window (default `CacheTTL`), SpectrumDB **does not execute a second SQL query**. Instead, it tethers the second callback to the first one. When the database responds, both callbacks are fired simultaneously with the same data table.
-- **Cache Invalidation**: When you execute a write operation (`update`, `create`, `delete`), SpectrumDB immediately invalidates the cached results associated with that table globally, or the specific record precisely.
+- **In-flight Deduplication**: If another addon requests the exact same query while the first one is still executing, SpectrumDB **does not execute a second SQL query**. It tethers the second callback to the first; when the database responds, both callbacks fire with the same data table.
+- **Result Caching**: A completed read is cached for `CacheTTL` seconds (**default 5 seconds**, not 50 ms) and only when `enableCache` is set on the instance.
+- **Cache Invalidation**: When you execute a write operation (`update`, `create`, `delete`), SpectrumDB invalidates the cached results associated with that model — every cached query for the model, plus the specific row when the write targeted one.
+- **Staleness window**: Between a cached read and the write that invalidates it, callers can act on data up to `CacheTTL` old. A read that is already in flight when a write lands is delivered to its caller but is *not* cached, so a stale row cannot outlive the write that invalidated it. If you need read-your-write on a specific query, pass `cache = false`.
+- **The cache is per-process**: On a MySQL deployment with several game servers, a write on server A is invisible to server B's cache until the TTL expires. Set `CacheTTL` low, or leave `enableCache` off, for data shared across servers.
+- **The cache is bounded**: at most `CacheMaxEntries` live entries (default 5000). Past that, the oldest entries are evicted first.
 
 ### 2. The Time-Sliced Scheduler
 
 All queries leaving the ORM are sent to the **Scheduler**. The Scheduler manages the execution queue based on a strict `SysTime()` budget.
 
 - **Tick Budgeting**: By default, the Scheduler is allowed to process database tasks for up to **5 milliseconds** per server tick. If the queue is massive, it executes what it can within 5ms and pauses, pushing the remainder to the next frame. This guarantees your server will never freeze during a database spike.
-- **Priority System**: 
-  - *Priority 2 (High)*: Transactions and atomic commits.
-  - *Priority 1 (Medium)*: Inserts and Updates.
-  - *Priority 0 (Normal)*: Standard reads (`findMany`, `findUnique`).
-- **Starvation Prevention**: If a low-priority query waits in the queue for more than 200ms (`MaxWaitTime`), it is temporarily boosted to Priority 2 to ensure it eventually runs.
+- **Priority System** (lower number wins, matching `scheduler.lua`):
+  - *Priority 0*: Transactions and atomic commits.
+  - *Priority 1*: Everything else by default — reads, inserts, updates, deletes.
+  - *Priority 2*: Opt-in background work, via `priority = 2` on a query (high-volume logging, `findEach` chunks).
+- **Starvation Prevention**: If a task in the priority 1 or 2 queues has waited more than 200ms (`MaxWaitTime`), it is promoted and dispatched immediately so it cannot be starved by a stream of higher-priority work.
 
 ## Transaction Locks
 

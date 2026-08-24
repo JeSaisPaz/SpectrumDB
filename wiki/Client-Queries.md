@@ -126,3 +126,18 @@ end)
 
 > [!WARNING]
 > While `rawQuery` properly uses Native Prepared Statements for safety, it entirely bypasses the SpectrumDB Deduplication Cache! Use it sparingly to avoid server lag.
+
+## Bypassing the cache for a single query
+
+`findUnique` and `findMany` accept `cache = false`. The query then always goes
+to the database, and its result is not written to the cache. Use it when you
+must observe your own write immediately.
+
+```lua
+Wallet:findUnique({ where = { steamid = id }, cache = false }, function(row)
+    -- reflects every write that completed before this call
+end)
+```
+
+Queries with `include` and queries inside a transaction already bypass the
+cache; you do not need the flag for those.

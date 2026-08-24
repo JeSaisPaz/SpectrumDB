@@ -455,7 +455,10 @@ function Model:findUnique(args, onSuccess, onError)
 
     -- If we are in a transaction, cache is globally disabled, or includes are present, bypass caching.
     -- (Includes are bypassed because join-aware cache invalidation is not yet implemented)
-    if self._txKey or not self.db.config.enableCache or args.include then
+    -- args.cache == false is an explicit read-your-write opt-out; see
+    -- wiki/Client-Queries.md. Includes still bypass because join-aware
+    -- invalidation is not implemented.
+    if self._txKey or not self.db.config.enableCache or args.include or args.cache == false then
         fallbackFunc(function(rawRow) buildResult(rawRow, onSuccess, onError) end, onError)
     else
         self.db.cache:dedupeAndCache(cacheKey, self.db.config.CacheTTL, fallbackFunc, function(rawRow)
@@ -525,7 +528,10 @@ function Model:findMany(args, onSuccess, onError)
 
     -- If we are in a transaction, cache is globally disabled, or includes are present, bypass caching.
     -- (Includes are bypassed because join-aware cache invalidation is not yet implemented)
-    if self._txKey or not self.db.config.enableCache or args.include then
+    -- args.cache == false is an explicit read-your-write opt-out; see
+    -- wiki/Client-Queries.md. Includes still bypass because join-aware
+    -- invalidation is not implemented.
+    if self._txKey or not self.db.config.enableCache or args.include or args.cache == false then
         fallbackFunc(function(rawRows) buildResult(rawRows, onSuccess, onError) end, onError)
     else
         self.db.cache:dedupeAndCache(cacheKey, self.db.config.CacheTTL, fallbackFunc, function(rawRows)

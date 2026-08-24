@@ -1194,3 +1194,82 @@ describe("Cache staleness fence", function()
         timer.RunPending()
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- PER-QUERY CACHE OPT-OUT
+--------------------------------------------------------------------------------
+describe("Per-query cache opt-out", function()
+    local function countSelects()
+        local n = 0
+        for _, q in ipairs(mock_query_log) do
+            if string.find(q, "SELECT", 1, true) and string.find(q, "FROM OptOut", 1, true) then
+                n = n + 1
+            end
+        end
+        return n
+    end
+
+    local function defineOptOutModel(db)
+        local M = db:defineModel("OptOut", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                name = { type = db.Types.STRING }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE OptOut (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+                end
+            }
+        })
+        timer.RunPending()
+        M:create({ data = { name = "a" } })
+        for _ = 1, 3 do timer.RunPending() end
+        return M
+    end
+
+    it("serves the second identical read from cache by default", function()
+        sql.ClearMock()
+        local db = initTestDBWith({ enableCache = true })
+        local OptOut = defineOptOutModel(db)
+
+        OptOut:findUnique({ where = { name = "a" } })
+        for _ = 1, 2 do timer.RunPending() end
+        local afterFirst = countSelects()
+
+        OptOut:findUnique({ where = { name = "a" } })
+        for _ = 1, 2 do timer.RunPending() end
+
+        assert_eq(countSelects(), afterFirst, "The second identical read should be served from cache")
+    end)
+
+    it("always hits the database when cache = false", function()
+        sql.ClearMock()
+        local db = initTestDBWith({ enableCache = true })
+        local OptOut = defineOptOutModel(db)
+
+        OptOut:findUnique({ where = { name = "a" }, cache = false })
+        for _ = 1, 2 do timer.RunPending() end
+        local afterFirst = countSelects()
+
+        OptOut:findUnique({ where = { name = "a" }, cache = false })
+        for _ = 1, 2 do timer.RunPending() end
+
+        assert_eq(countSelects(), afterFirst + 1, "cache = false must force a fresh query")
+    end)
+
+    it("honours cache = false on findMany too", function()
+        sql.ClearMock()
+        local db = initTestDBWith({ enableCache = true })
+        local OptOut = defineOptOutModel(db)
+
+        OptOut:findMany({ where = { name = "a" }, cache = false })
+        for _ = 1, 2 do timer.RunPending() end
+        local afterFirst = countSelects()
+
+        OptOut:findMany({ where = { name = "a" }, cache = false })
+        for _ = 1, 2 do timer.RunPending() end
+
+        assert_eq(countSelects(), afterFirst + 1, "cache = false must force a fresh query on findMany")
+    end)
+end)
