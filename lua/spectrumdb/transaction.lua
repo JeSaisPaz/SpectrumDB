@@ -86,7 +86,7 @@ function TransactionCoordinator:_begin(func, onSuccess, onError)
                 wrappedOnSuccess()
             end, function(err)
                 wrappedOnError(err)
-            end, 0)
+            end, 0, { kind = "COMMIT" })
         end
 
         local function tx_rollback(err)
@@ -94,7 +94,7 @@ function TransactionCoordinator:_begin(func, onSuccess, onError)
                 wrappedOnError(err)
             end, function(err2)
                 wrappedOnError(err)
-            end, 0)
+            end, 0, { kind = "ROLLBACK" })
         end
 
         self._funcDepth = self._funcDepth + 1
@@ -107,7 +107,7 @@ function TransactionCoordinator:_begin(func, onSuccess, onError)
     end, function(begin_err)
         self.db.scheduler.activeTx = nil
         wrappedOnError(begin_err)
-    end, 0)
+    end, 0, { kind = "BEGIN" })
 end
 
 return TransactionCoordinator

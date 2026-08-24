@@ -109,14 +109,17 @@ function SpectrumDB:getModel(modelName)
     return self.models[modelName]
 end
 
--- Internal API for models and transactions
-function SpectrumDB:execute(query_str, bindings, txKey, onSuccess, onError, priority)
-    self.scheduler:enqueue(query_str, bindings, priority, txKey, onSuccess, onError)
+-- Internal API for models and transactions. `meta` describes the task's table
+-- footprint so the scheduler can lock per-table (see scheduler.lua).
+function SpectrumDB:execute(query_str, bindings, txKey, onSuccess, onError, priority, meta)
+    self.scheduler:enqueue(query_str, bindings, priority, txKey, onSuccess, onError, meta)
 end
 
--- Escape Hatch for raw queries
+-- Escape Hatch for raw queries. We cannot know which tables a raw statement
+-- touches, so it carries no footprint and the scheduler treats it
+-- conservatively.
 function SpectrumDB:rawQuery(query_str, bindings, priority, onSuccess, onError)
-    self.scheduler:enqueue(query_str, bindings, priority, nil, onSuccess, onError)
+    self.scheduler:enqueue(query_str, bindings, priority, nil, onSuccess, onError, nil)
 end
 
 return SpectrumDB

@@ -1273,3 +1273,80 @@ describe("Per-query cache opt-out", function()
         assert_eq(countSelects(), afterFirst + 1, "cache = false must force a fresh query on findMany")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- TASK METADATA
+--------------------------------------------------------------------------------
+describe("Task metadata", function()
+    local function headTask(db, priority)
+        local q = db.scheduler.queues[priority]
+        return q.items[q.head]
+    end
+
+    it("records the table footprint and write flag of a model query", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Tagged = db:defineModel("Tagged", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                name = { type = db.Types.STRING }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Tagged (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+                end
+            }
+        })
+        timer.RunPending()
+
+        Tagged:create({ data = { name = "a" } })
+        local writeTask = headTask(db, 1)
+        assert_true(writeTask ~= nil, "The insert should be sitting in the normal queue")
+        assert_true(writeTask.meta ~= nil, "Every task must carry metadata")
+        assert_true(writeTask.meta.tables["Tagged"] == true, "The insert must declare the Tagged table")
+        assert_true(writeTask.meta.isWrite == true, "The insert must be flagged as a write")
+        for _ = 1, 3 do timer.RunPending() end
+
+        Tagged:findMany({})
+        local readTask = headTask(db, 1)
+        assert_true(readTask.meta.tables["Tagged"] == true, "The select must declare the Tagged table")
+        assert_true(readTask.meta.isWrite == false, "The select must not be flagged as a write")
+        timer.RunPending()
+    end)
+
+    it("leaves the footprint unknown for rawQuery", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        db:rawQuery("SELECT 1", {}, 1)
+        local task = headTask(db, 1)
+        assert_true(task.meta == nil or task.meta.tables == nil, "rawQuery cannot know its footprint and must not claim one")
+        timer.RunPending()
+    end)
+
+    it("classifies transaction control statements from metadata", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        db:execute("BEGIN TRANSACTION", {}, "TX_TEST", nil, nil, 0, { kind = "BEGIN" })
+        local task = headTask(db, 0)
+        assert_eq(task.meta.kind, "BEGIN", "BEGIN must be classified from metadata")
+        timer.RunPending()
+        assert_eq(db.scheduler.activeTx, "TX_TEST", "The scheduler must open the transaction from the metadata kind")
+
+        db:execute("COMMIT", {}, "TX_TEST", nil, nil, 0, { kind = "COMMIT" })
+        timer.RunPending()
+        assert_true(db.scheduler.activeTx == nil, "COMMIT must close the transaction")
+    end)
+
+    it("still classifies a raw BEGIN that carries no metadata", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        db:rawQuery("  begin transaction", {}, 0)
+        timer.RunPending()
+        assert_true(db.scheduler.activeTx ~= nil, "A raw BEGIN must still open a transaction")
+
+        db:rawQuery("ROLLBACK", {}, 0)
+        timer.RunPending()
+        assert_true(db.scheduler.activeTx == nil, "A raw ROLLBACK must still close it")
+    end)
+end)

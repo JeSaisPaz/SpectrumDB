@@ -22,22 +22,52 @@ function Scheduler.new(db)
     return instance
 end
 
-function Scheduler:enqueue(sql, bindings, priority, txKey, onSuccess, onError)
+-- Transaction control is normally classified at enqueue time by the caller (see
+-- transaction.lua). Only rawQuery, which has no metadata, needs a look at the
+-- text -- and then only at its first few characters, never the whole statement.
+local function sniffKind(sql)
+    local head = string.upper(string.gsub(string.sub(sql, 1, 24), "^%s+", ""))
+    if string.match(head, "^BEGIN") then return "BEGIN" end
+    if string.match(head, "^COMMIT") then return "COMMIT" end
+    if string.match(head, "^ROLLBACK") then return "ROLLBACK" end
+    return nil
+end
+
+function Scheduler:taskKind(task)
+    local kind = task.meta and task.meta.kind
+    if kind then return kind end
+    return sniffKind(task.sql)
+end
+
+-- A transaction opened by a raw statement has no txKey, so nothing would ever
+-- match it and its own COMMIT/ROLLBACK would be deferred forever -- locking the
+-- scheduler until map change. Raw control statements are therefore allowed to
+-- close a raw transaction, and only a raw one.
+function Scheduler:_closesAnonymousTx(task)
+    if self.activeTx ~= "UNKNOWN_TX" then return false end
+    if task.txKey ~= nil then return false end
+
+    local kind = self:taskKind(task)
+    return kind == "COMMIT" or kind == "ROLLBACK"
+end
+
+function Scheduler:enqueue(sql, bindings, priority, txKey, onSuccess, onError, meta)
     priority = priority or 1
     if priority < 0 then priority = 0 end
     if priority > 2 then priority = 2 end
-    
+
     local task = {
         sql = sql,
         bindings = bindings,
         priority = priority,
         txKey = txKey,
+        meta = meta,
         onSuccess = onSuccess,
         onError = onError,
         queuedAt = SysTime()
     }
-    
-    if self.activeTx and txKey ~= self.activeTx then
+
+    if self.activeTx and txKey ~= self.activeTx and not self:_closesAnonymousTx(task) then
         table.insert(self.deferredQueue, task)
         return
     end
@@ -106,7 +136,7 @@ function Scheduler:dequeueTask()
         local q = self.queues[0]
         while q.head <= q.tail do
             local task = q.items[q.head]
-            if task and not task.processed and task.txKey == self.activeTx then
+            if task and not task.processed and (task.txKey == self.activeTx or self:_closesAnonymousTx(task)) then
                 task.processed = true
                 q.items[q.head] = nil
                 q.head = q.head + 1
@@ -158,25 +188,21 @@ function Scheduler:processQueue()
         -- Start profiling query execution
         local queryStartTime = SysTime()
         
-        -- The driver executes synchronously or asynchronously depending on its nature.
-        -- We wait for the driver to invoke our internal callback to mark completion.
-        local queryCompleted = false
-        
-        -- Intercept Transaction Keywords
-        local upperSql = string.upper(task.sql)
-        -- We clean trailing/leading spaces to safely match BEGIN/COMMIT/ROLLBACK
-        upperSql = string.gsub(upperSql, "^%s+", "")
-        
-        if string.match(upperSql, "^BEGIN") then
+        -- Intercept Transaction Keywords. Uppercasing the whole statement on
+        -- every dispatch was pure waste; the kind is carried in metadata and
+        -- only raw statements fall back to sniffing their first characters.
+        local kind = self:taskKind(task)
+
+        if kind == "BEGIN" then
             self.activeTx = task.txKey or "UNKNOWN_TX"
-        elseif string.match(upperSql, "^COMMIT") or string.match(upperSql, "^ROLLBACK") then
+        elseif kind == "COMMIT" or kind == "ROLLBACK" then
             self.activeTx = nil
             self:mergeDeferredQueue()
         end
-        
+
+
         -- Dispatch to execution layer
         self.db.driver:execute(task.sql, task.bindings, function(...)
-            queryCompleted = true
             local duration = SysTime() - queryStartTime
             
             -- Query Profiling: Slow Query Log
@@ -192,7 +218,6 @@ function Scheduler:processQueue()
             
             if task.onSuccess then task.onSuccess(...) end
         end, function(err)
-            queryCompleted = true
             local duration = SysTime() - queryStartTime
             
             if self.db.onQueryCompleted then

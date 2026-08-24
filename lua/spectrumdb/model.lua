@@ -302,6 +302,12 @@ end
 
 local QueryBuilder = include("spectrumdb/query_builder.lua") or require("spectrumdb.query_builder")
 
+-- Every scheduled task declares the tables it touches and whether it writes, so
+-- the scheduler can hold a per-table lock instead of an instance-global one.
+local function taskMeta(model, isWrite)
+    return { tables = { [model.name] = true }, isWrite = isWrite }
+end
+
 -- Transactional queries must always run at priority 0 to be dispatched while
 -- their own transaction holds the connection (see scheduler.lua). Outside a
 -- transaction, callers may opt a query into a lower priority (e.g. high-volume
@@ -396,7 +402,7 @@ function Model:create(args, onSuccess, onError)
                 else
                     onError({ code = "SPECTRUM_NOT_FOUND", message = "Could not verify created record." })
                 end
-            end, onError, resolvePriority(self._txKey, args))
+            end, onError, resolvePriority(self._txKey, args), taskMeta(self, false))
         else
             self:findUnique({ where = findWhere, select = selectFields }, function(inst)
                 if inst then handleSuccess(inst) else onError({ code = "SPECTRUM_NOT_FOUND", message = "Created record not found." }) end
@@ -408,7 +414,7 @@ function Model:create(args, onSuccess, onError)
         else
             onError(execErr)
         end
-    end, resolvePriority(self._txKey, args))
+    end, resolvePriority(self._txKey, args), taskMeta(self, true))
 end
 
 function Model:findUnique(args, onSuccess, onError)
@@ -442,7 +448,7 @@ function Model:findUnique(args, onSuccess, onError)
     local function fallbackFunc(cbSuccess, cbError)
         self.db:execute(sql_str, bindings, self._txKey, function(rows)
             cbSuccess(rows and rows[1] or nil)
-        end, cbError, resolvePriority(self._txKey, args))
+        end, cbError, resolvePriority(self._txKey, args), taskMeta(self, false))
     end
 
     local function buildResult(rawRow, resultSuccess, resultError)
@@ -516,7 +522,7 @@ function Model:findMany(args, onSuccess, onError)
     local function fallbackFunc(cbSuccess, cbError)
         self.db:execute(sql_str, bindings, self._txKey, function(rows)
             cbSuccess(rows or {})
-        end, cbError, resolvePriority(self._txKey, args))
+        end, cbError, resolvePriority(self._txKey, args), taskMeta(self, false))
     end
 
     local function buildResult(rawRows, resultSuccess, resultError)
@@ -578,7 +584,7 @@ function Model:update(args, onSuccess, onError)
         else
             onError(execErr)
         end
-    end, resolvePriority(self._txKey, args))
+    end, resolvePriority(self._txKey, args), taskMeta(self, true))
 end
 
 function Model:updateMany(args, onSuccess, onError)
@@ -610,7 +616,7 @@ function Model:updateMany(args, onSuccess, onError)
         else
             onError(execErr)
         end
-    end, resolvePriority(self._txKey, args))
+    end, resolvePriority(self._txKey, args), taskMeta(self, true))
 end
 
 function Model:delete(args, onSuccess, onError)
@@ -638,7 +644,7 @@ function Model:delete(args, onSuccess, onError)
             self.db.cache:invalidate(self.name, rowId)
 
             onSuccess(inst)
-        end, onError, resolvePriority(self._txKey, args))
+        end, onError, resolvePriority(self._txKey, args), taskMeta(self, true))
     end, onError)
 end
 
@@ -657,7 +663,7 @@ function Model:deleteMany(args, onSuccess, onError)
         -- Invalidate entire table cache since we don't know exactly which rows were deleted
         self.db.cache:invalidate(self.name)
         onSuccess()
-    end, onError, resolvePriority(self._txKey, args))
+    end, onError, resolvePriority(self._txKey, args), taskMeta(self, true))
 end
 
 function Model:upsert(args, onSuccess, onError)
