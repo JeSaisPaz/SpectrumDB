@@ -1,4 +1,5 @@
 # 🌈 SpectrumDB
+<img width="1024" height="1024" alt="spectrumdb-logo" src="https://github.com/user-attachments/assets/d313357f-6bc4-47a5-9e48-eaf4eb912146" />
 
 SpectrumDB is a high-performance, intent-driven Object-Relational Mapper (ORM) designed specifically for Garry's Mod. It provides out-of-the-box support for **SQLite** (zero-config), **MySQLOO**, and **tmysql4**.
 
