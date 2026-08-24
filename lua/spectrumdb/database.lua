@@ -21,6 +21,7 @@ local Model = include("spectrumdb/model.lua") or require("spectrumdb.model")
 local Migrator = include("spectrumdb/migrator.lua") or require("spectrumdb.migrator")
 local Scheduler = include("spectrumdb/scheduler.lua") or require("spectrumdb.scheduler")
 local Cache = include("spectrumdb/cache.lua") or require("spectrumdb.cache")
+local QueryStats = include("spectrumdb/query_stats.lua") or require("spectrumdb.query_stats")
 
 SpectrumDB._instances = {}
 
@@ -47,6 +48,10 @@ function SpectrumDB.new(config)
     -- Instantiate Transaction Coordinator
     instance.txCoordinator = TransactionCoordinator.new(instance)
     
+    -- Per-statement cost history, consulted by the scheduler before it starts a
+    -- query and by the warnings in model.lua. Must exist before the scheduler.
+    instance.stats = QueryStats.new(instance.config)
+
     -- Instantiate Gateway (Scheduler & Cache)
     instance.scheduler = Scheduler.new(instance)
     instance.cache = Cache.new(instance)

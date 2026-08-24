@@ -13,6 +13,8 @@ function Scheduler.new(db)
     }
     
     instance.deferredQueue = {}
+
+    instance.stats = db.stats
     
     instance.activeTx = nil
     instance.lockedTables = nil -- nil means "footprint undeclared" -> lock everything
@@ -151,6 +153,15 @@ function Scheduler:scheduleTick()
     end
 end
 
+-- Push a task back to the front of its own queue so it keeps its place in FIFO
+-- order when it gets the next tick.
+function Scheduler:requeueFront(task)
+    task.processed = false
+    local q = self.queues[task.priority]
+    q.head = q.head - 1
+    q.items[q.head] = task
+end
+
 function Scheduler:mergeDeferredQueue()
     local moved = #self.deferredQueue
     if moved == 0 then return 0 end
@@ -263,11 +274,29 @@ function Scheduler:processQueue()
     
     local startTime = SysTime()
     local budget = self.db.config.MaxExecutionTimePerTick or 0.005 -- 5ms budget
+    local executed = 0
     
     while true do
         local task = self:dequeueTask()
         if not task then break end
-        
+
+        -- Predictive budgeting. The old check ran *after* the query returned, so
+        -- one 40ms statement overshot the whole budget before anything noticed.
+        -- A statement whose measured cost exceeds an entire tick will overshoot
+        -- no matter when we start it, so we at least refuse to stack it on top
+        -- of work already done: it gets a fresh tick to itself. Cheaper
+        -- statements are left alone -- holding back a 2ms query because the
+        -- tick is nearly full costs a frame of latency and saves nothing, since
+        -- the post-dispatch check below ends the tick anyway. `executed > 0`
+        -- guarantees the heavy statement still runs rather than starving.
+        task.statsKey = task.statsKey or self.stats:keyFor(task.sql)
+        local estimate = self.stats:estimate(task.statsKey)
+        if estimate and estimate > budget and executed > 0 then
+            self:requeueFront(task)
+            break
+        end
+        executed = executed + 1
+
         -- Start profiling query execution
         local queryStartTime = SysTime()
         
@@ -315,7 +344,8 @@ function Scheduler:processQueue()
         -- Dispatch to execution layer
         self.db.driver:execute(task.sql, task.bindings, function(...)
             local duration = SysTime() - queryStartTime
-            
+            self.stats:record(task.statsKey, duration)
+
             -- Query Profiling: Slow Query Log
             local slowThreshold = self.db.config.SlowQueryThreshold or 0.05
             if duration > slowThreshold then
@@ -330,7 +360,8 @@ function Scheduler:processQueue()
             if task.onSuccess then task.onSuccess(...) end
         end, function(err)
             local duration = SysTime() - queryStartTime
-            
+            self.stats:record(task.statsKey, duration)
+
             if self.db.onQueryCompleted then
                 self.db.onQueryCompleted(task.sql, task.bindings, duration, false)
             end

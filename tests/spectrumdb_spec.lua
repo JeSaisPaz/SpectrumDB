@@ -1795,3 +1795,92 @@ describe("Global shim", function()
         assert_true(opened, "The historical global form must keep working")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- QUERY COST TRACKING
+--------------------------------------------------------------------------------
+describe("Query cost tracking", function()
+    it("fingerprints statements down to their shape", function()
+        local QueryStats = include("spectrumdb/query_stats.lua")
+        assert_eq(
+            QueryStats.fingerprint("SELECT * FROM User WHERE id = 42"),
+            QueryStats.fingerprint("SELECT * FROM User WHERE id = 7"),
+            "Statements differing only by a literal number must share a fingerprint")
+        assert_eq(
+            QueryStats.fingerprint("SELECT * FROM User WHERE name = 'bob'"),
+            QueryStats.fingerprint("SELECT * FROM User WHERE name = 'alice'"),
+            "Statements differing only by a string literal must share a fingerprint")
+        assert_true(
+            QueryStats.fingerprint("SELECT * FROM User") ~= QueryStats.fingerprint("SELECT * FROM Item"),
+            "Different tables must not collide")
+    end)
+
+    it("averages observed durations", function()
+        local QueryStats = include("spectrumdb/query_stats.lua")
+        local stats = QueryStats.new({})
+        assert_true(stats:estimate("nothing") == nil, "An unseen statement has no estimate")
+
+        stats:record("k", 0.010)
+        stats:record("k", 0.010)
+        local estimate = stats:estimate("k")
+        assert_true(estimate > 0.005 and estimate < 0.015, "Estimate should sit near the observed 10ms, got " .. tostring(estimate))
+    end)
+
+    it("bounds the fingerprint memo", function()
+        local QueryStats = include("spectrumdb/query_stats.lua")
+        local stats = QueryStats.new({ MaxFingerprints = 4 })
+        for i = 1, 50 do
+            stats:keyFor("SELECT " .. i .. " FROM Uniq" .. i)
+        end
+        assert_true(stats.fingerprintCount <= 4, "The memo must not grow without bound")
+    end)
+end)
+
+--------------------------------------------------------------------------------
+-- PREDICTIVE TICK BUDGETING
+--------------------------------------------------------------------------------
+describe("Predictive tick budgeting", function()
+    it("holds back a task whose known cost would blow the remaining budget", function()
+        sql.ClearMock()
+        local db = initTestDBWith({ MaxExecutionTimePerTick = 0.005 })
+
+        local heavySql = "SELECT * FROM Heavy"
+        db.scheduler.stats:record(db.scheduler.stats:keyFor(heavySql), 0.040)
+
+        local ran = {}
+        db:rawQuery("SELECT * FROM Cheap", {}, 1, function() table.insert(ran, "cheap") end)
+        db:rawQuery(heavySql, {}, 1, function() table.insert(ran, "heavy") end)
+
+        timer.RunPending()
+        assert_eq(#ran, 1, "Only the cheap query should have run in the first tick")
+        assert_eq(ran[1], "cheap", "The cheap query runs first")
+
+        timer.RunPending()
+        assert_eq(#ran, 2, "The heavy query gets the next tick to itself")
+        assert_eq(ran[2], "heavy", "The heavy query is not dropped, only deferred")
+    end)
+
+    it("never starves a heavy query when it is first in the tick", function()
+        sql.ClearMock()
+        local db = initTestDBWith({ MaxExecutionTimePerTick = 0.005 })
+
+        local heavySql = "SELECT * FROM AlwaysHeavy"
+        db.scheduler.stats:record(db.scheduler.stats:keyFor(heavySql), 10.0)
+
+        local ran = false
+        db:rawQuery(heavySql, {}, 1, function() ran = true end)
+        timer.RunPending()
+
+        assert_true(ran, "A task larger than the whole budget must still run, alone")
+    end)
+
+    it("records the duration of every executed query", function()
+        sql.ClearMock()
+        local db = initTestDBWith({})
+        db:rawQuery("SELECT * FROM Recorded", {}, 1)
+        timer.RunPending()
+
+        local key = db.scheduler.stats:keyFor("SELECT * FROM Recorded")
+        assert_true(db.scheduler.stats:estimate(key) ~= nil, "Executing a query must record its cost")
+    end)
+end)

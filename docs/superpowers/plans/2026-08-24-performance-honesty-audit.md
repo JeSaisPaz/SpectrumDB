@@ -2552,7 +2552,7 @@ insert:
         -- than the entire budget still runs -- alone -- rather than starving.
         task.statsKey = task.statsKey or self.stats:keyFor(task.sql)
         local estimate = self.stats:estimate(task.statsKey)
-        if estimate and executed > 0 and (SysTime() - startTime) + estimate > budget then
+        if estimate and estimate > budget and executed > 0 then
             self:requeueFront(task)
             break
         end
