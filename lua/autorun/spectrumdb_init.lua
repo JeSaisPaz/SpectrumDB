@@ -59,20 +59,32 @@ if SERVER then
     end
 
     local originalTransaction = SpectrumDB.transaction
-    function SpectrumDB.transaction(selfOrFunc, funcOrOnSuccess, onSuccessOrOnError, maybeOnError)
-        if type(selfOrFunc) == "function" or selfOrFunc == SpectrumDB then
-            local func = type(selfOrFunc) == "function" and selfOrFunc or funcOrOnSuccess
-            local onSuccess = type(selfOrFunc) == "function" and funcOrOnSuccess or onSuccessOrOnError
-            local onError = type(selfOrFunc) == "function" and onSuccessOrOnError or maybeOnError
-            
-            if not defaultGlobalInstance then
-                defaultGlobalInstance = SpectrumDB.new({ driver = "sqlite", _isGlobalShim = true })
-                defaultGlobalInstance.models = SpectrumDB.Models
-            end
-            return defaultGlobalInstance:transaction(func, onSuccess, onError)
-        else
-            return originalTransaction(selfOrFunc, funcOrOnSuccess, onSuccessOrOnError, maybeOnError)
+    -- Accepted forms:
+    --   SpectrumDB.transaction(func, onSuccess, onError)
+    --   SpectrumDB.transaction({ tables = { ... } }, func, onSuccess, onError)
+    --   SpectrumDB.transaction(SpectrumDB, ...)  /  SpectrumDB:transaction(...)
+    --   db:transaction(...)                      -- real instance, passed straight through
+    function SpectrumDB.transaction(arg1, arg2, arg3, arg4, arg5)
+        -- SpectrumDB:transaction(...) -- strip the class and re-dispatch.
+        if arg1 == SpectrumDB then
+            return SpectrumDB.transaction(arg2, arg3, arg4, arg5)
         end
+
+        -- An options table declares `tables`; a SpectrumDB instance never does.
+        local isOptions = type(arg1) == "table" and arg1.tables ~= nil
+        if type(arg1) ~= "function" and not isOptions then
+            return originalTransaction(arg1, arg2, arg3, arg4, arg5)
+        end
+
+        if not defaultGlobalInstance then
+            defaultGlobalInstance = SpectrumDB.new({ driver = "sqlite", _isGlobalShim = true })
+            defaultGlobalInstance.models = SpectrumDB.Models
+        end
+
+        if isOptions then
+            return defaultGlobalInstance:transaction(arg1, arg2, arg3, arg4)
+        end
+        return defaultGlobalInstance:transaction(arg1, arg2, arg3)
     end
 
     if MsgC and Color then

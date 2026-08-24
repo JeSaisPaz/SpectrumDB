@@ -95,7 +95,7 @@ concommand.Add("sdb_pay", function(ply, cmd, args)
 
     ensureAccount(senderSteamId, senderName, function(senderAccount)
         ensureAccount(targetSteamId, targetName, function(targetAccount)
-            SpectrumDB.transaction(function(tx, commit, rollback)
+            SpectrumDB.transaction({ tables = { "EconomyAccount", "EconomyTransaction" } }, function(tx, commit, rollback)
                 tx.EconomyAccount:findUnique({ where = { id = senderAccount.id } }, function(freshSender)
                     if freshSender.balance < amount then
                         rollback({ code = "SDB_ECONOMY_INSUFFICIENT_FUNDS", message = "Insufficient funds." })
@@ -164,7 +164,7 @@ concommand.Add("sdb_grant", function(ply, cmd, args)
     end
 
     ensureAccount(steamid, name, function(account)
-        SpectrumDB.transaction(function(tx, commit, rollback)
+        SpectrumDB.transaction({ tables = { "EconomyAccount", "EconomyTransaction" } }, function(tx, commit, rollback)
             tx.EconomyAccount:findUnique({ where = { id = account.id } }, function(fresh)
                 local now = os.time()
                 tx.EconomyAccount:update({ where = { id = account.id }, data = { balance = { increment = amount } } }, function()
@@ -200,7 +200,7 @@ concommand.Add("sdb_take", function(ply, cmd, args)
     end
 
     ensureAccount(steamid, name, function(account)
-        SpectrumDB.transaction(function(tx, commit, rollback)
+        SpectrumDB.transaction({ tables = { "EconomyAccount", "EconomyTransaction" } }, function(tx, commit, rollback)
             tx.EconomyAccount:findUnique({ where = { id = account.id } }, function(fresh)
                 if fresh.balance < amount then
                     rollback({ code = "SDB_ECONOMY_INSUFFICIENT_FUNDS", message = "Player does not have that much money." })

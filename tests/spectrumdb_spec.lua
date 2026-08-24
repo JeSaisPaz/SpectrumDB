@@ -1739,3 +1739,59 @@ describe("Write-set enforcement", function()
         assert_true(writeError == nil, "The undeclared form keeps the global lock and enforces nothing")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- GLOBAL SHIM
+--------------------------------------------------------------------------------
+describe("Global shim", function()
+    it("passes a declared write-set through to the coordinator", function()
+        sql.ClearMock()
+        SERVER = true
+        include("autorun/spectrumdb_init.lua")
+
+        SpectrumDB.defineModel("ShimModel", {
+            version = 1,
+            schema = {
+                id = { type = SpectrumDB.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                name = { type = SpectrumDB.Types.STRING }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE ShimModel (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+                end
+            }
+        })
+        timer.RunPending()
+
+        local instance = SpectrumDB.Models.ShimModel.db
+        local opened = false
+        local lockedDuringTx = nil
+
+        SpectrumDB.transaction({ tables = { "ShimModel" } }, function(tx, commit)
+            opened = true
+            lockedDuringTx = instance.scheduler.lockedTables
+            commit()
+        end)
+
+        for _ = 1, 5 do timer.RunPending() end
+
+        assert_true(opened, "The options form must reach the coordinator through the shim")
+        assert_true(lockedDuringTx ~= nil, "The shim must forward the declared tables, not swallow them")
+        assert_true(lockedDuringTx["ShimModel"] == true, "The declared table must be the one locked")
+    end)
+
+    it("still accepts the plain function form", function()
+        sql.ClearMock()
+        SERVER = true
+        include("autorun/spectrumdb_init.lua")
+
+        local opened = false
+        SpectrumDB.transaction(function(tx, commit)
+            opened = true
+            commit()
+        end)
+
+        for _ = 1, 5 do timer.RunPending() end
+        assert_true(opened, "The historical global form must keep working")
+    end)
+end)

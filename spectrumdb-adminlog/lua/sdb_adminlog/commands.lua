@@ -54,7 +54,7 @@ local function recordCase(steamid, name, caseType, counterCol, adminSteamId, adm
         create = { steamid = steamid, name = name },
         update = { name = name }
     }, function(playerRecord)
-        SpectrumDB.transaction(function(tx, commit, rollback)
+        SpectrumDB.transaction({ tables = { "AdminPlayer", "AdminCase" } }, function(tx, commit, rollback)
             local updateData = {}
             updateData[counterCol] = { increment = 1 }
 

@@ -20,7 +20,7 @@ hook.Add("PlayerInitialSpawn", "SDB_PlayerStats_TrackConnect", function(ply)
     }, function(statRecord)
         if not IsValid(ply) then return end -- disconnected while this was in flight
 
-        SpectrumDB.transaction(function(tx, commit, rollback)
+        SpectrumDB.transaction({ tables = { "PlayerStat", "PlayerSession" } }, function(tx, commit, rollback)
             tx.PlayerStat:update({
                 where = { id = statRecord.id },
                 data = { sessionCount = { increment = 1 } }
@@ -73,7 +73,7 @@ hook.Add("PlayerDisconnect", "SDB_PlayerStats_TrackDisconnect", function(ply)
     local sinceCheckpoint = now - (ply.sdbSessionStart or connectedAt)
     local totalDuration = now - connectedAt
 
-    SpectrumDB.transaction(function(tx, commit, rollback)
+    SpectrumDB.transaction({ tables = { "PlayerStat", "PlayerSession" } }, function(tx, commit, rollback)
         tx.PlayerSession:update({
             where = { id = sessionId },
             data = { disconnectedAt = now, durationSeconds = totalDuration }
