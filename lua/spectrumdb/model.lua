@@ -568,6 +568,76 @@ function Model:findMany(args, onSuccess, onError)
     end
 end
 
+-- Reads a whole result set in bounded chunks, one chunk per tick, using keyset
+-- pagination on the primary key. Time-slicing cannot preempt a single large
+-- SELECT -- this is how you avoid issuing one at all.
+--
+--   Player:findEach({ chunkSize = 500 }, function(rows)
+--       for _, row in ipairs(rows) do ... end
+--   end, function(total) print("visited " .. total) end)
+function Model:findEach(args, onChunk, onDone, onError)
+    args = args or {}
+    onChunk = onChunk or function() end
+    onDone = onDone or function() end
+    onError = onError or function(err) self.db.logger:error(err.message) end
+
+    local pk = self.pk_col
+    if args.where and args.where[pk] ~= nil then
+        onError({
+            code = "SPECTRUM_VALIDATION_ERROR",
+            field = pk,
+            message = "findEach paginates on the primary key and cannot also filter on it. Use findMany for that."
+        })
+        return
+    end
+
+    local chunkSize = math.floor(tonumber(args.chunkSize) or tonumber(self.db.config.ChunkSize) or 200)
+    if chunkSize < 1 then chunkSize = 1 end
+
+    local cursor = nil
+    local visited = 0
+
+    local function nextChunk()
+        local where = {}
+        for k, v in pairs(args.where or {}) do where[k] = v end
+        if cursor ~= nil then
+            where[pk] = { gt = cursor }
+        end
+
+        self:findMany({
+            where = where,
+            select = args.select,
+            orderBy = { [pk] = "ASC" },
+            limit = chunkSize,
+            -- Low priority by default: a background scan must yield to the
+            -- gameplay queries it shares the budget with.
+            priority = args.priority or 2,
+            -- A scan would evict every useful entry from a bounded cache, and
+            -- its chunks are never repeated anyway.
+            cache = false
+        }, function(rows)
+            local n = #rows
+            visited = visited + n
+
+            if n > 0 then
+                cursor = rows[n][pk]
+                onChunk(rows)
+            end
+
+            if n < chunkSize then
+                onDone(visited)
+            elseif timer and timer.Simple then
+                -- Hand the frame back before asking for the next chunk.
+                timer.Simple(0, nextChunk)
+            else
+                nextChunk()
+            end
+        end, onError)
+    end
+
+    nextChunk()
+end
+
 function Model:update(args, onSuccess, onError)
     onSuccess = onSuccess or function() end
     onError = onError or function(err) self.db.logger:error(err.message) end

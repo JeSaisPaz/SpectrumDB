@@ -1966,3 +1966,107 @@ describe("Heavy query warnings", function()
         assert_true(countWarnings(warnings, "Slow query detected") == 2, "The slow-query line itself still logs every time")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- CHUNKED READS
+--------------------------------------------------------------------------------
+describe("Chunked reads (findEach)", function()
+    -- The mock SQL engine ignores LIMIT and cannot evaluate `id > ?`, so this
+    -- suite stubs the driver with a pager that honours both.
+    local function stubPagedDriver(db, totalRows)
+        db.driver.execute = function(_, query_str, bindings, onSuccess, onError, opts)
+            local after = 0
+            if bindings and bindings[1] then after = tonumber(bindings[1].value) or 0 end
+
+            local limit = totalRows
+            local declared = string.match(query_str, "LIMIT%s+(%d+)")
+            if declared then limit = tonumber(declared) end
+
+            local rows = {}
+            for id = after + 1, math.min(totalRows, after + limit) do
+                table.insert(rows, { id = tostring(id), name = "row" .. id })
+            end
+            onSuccess(rows, {})
+        end
+    end
+
+    local function definePagedModel(db)
+        local M = db:defineModel("Paged", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                name = { type = db.Types.STRING }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Paged (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+                end
+            }
+        })
+        timer.RunPending()
+        return M
+    end
+
+    it("visits every row in bounded chunks", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Paged = definePagedModel(db)
+        stubPagedDriver(db, 25)
+
+        local chunks = {}
+        local total = nil
+        Paged:findEach({ chunkSize = 10 }, function(rows)
+            table.insert(chunks, #rows)
+        end, function(count)
+            total = count
+        end)
+
+        for _ = 1, 12 do timer.RunPending() end
+
+        assert_eq(total, 25, "Every row must be visited exactly once")
+        assert_eq(#chunks, 3, "25 rows at 10 per chunk is three chunks")
+        assert_eq(chunks[1], 10, "First chunk should be full")
+        assert_eq(chunks[3], 5, "Last chunk should be the remainder")
+    end)
+
+    it("issues one chunk per tick, not all of them at once", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Paged = definePagedModel(db)
+        stubPagedDriver(db, 25)
+
+        local chunks = 0
+        Paged:findEach({ chunkSize = 10 }, function() chunks = chunks + 1 end, function() end)
+
+        timer.RunPending()
+        assert_eq(chunks, 1, "Only the first chunk may run in the first tick")
+    end)
+
+    it("stops cleanly on an empty table", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Paged = definePagedModel(db)
+        stubPagedDriver(db, 0)
+
+        local chunks = 0
+        local total = nil
+        Paged:findEach({ chunkSize = 10 }, function() chunks = chunks + 1 end, function(count) total = count end)
+
+        for _ = 1, 4 do timer.RunPending() end
+
+        assert_eq(chunks, 0, "An empty table yields no chunks")
+        assert_eq(total, 0, "onDone must still fire, with zero rows visited")
+    end)
+
+    it("rejects a filter on the primary key it paginates with", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Paged = definePagedModel(db)
+
+        local failure = nil
+        Paged:findEach({ where = { id = 5 } }, function() end, function() end, function(err) failure = err end)
+
+        assert_true(failure ~= nil, "Filtering on the pagination key must be refused")
+        assert_eq(failure.code, "SPECTRUM_VALIDATION_ERROR", "Refusal must use the validation error code")
+    end)
+end)

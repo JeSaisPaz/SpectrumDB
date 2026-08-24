@@ -141,3 +141,33 @@ end)
 
 Queries with `include` and queries inside a transaction already bypass the
 cache; you do not need the flag for those.
+
+## Reading a large table without stalling the server
+
+`findMany` issues one statement. On SQLite that statement runs synchronously on
+the main thread, and the scheduler cannot interrupt it — a scan over 50 000 rows
+freezes the frame for as long as SQLite needs. `findEach` splits the same read
+into bounded chunks, one per tick:
+
+```lua
+Player:findEach({ chunkSize = 500 }, function(rows)
+    for _, row in ipairs(rows) do
+        -- called once per chunk, on separate ticks
+    end
+end, function(total)
+    print("visited " .. total .. " rows")
+end)
+```
+
+- Pagination uses the primary key, so `where` may not filter on it.
+- Chunks run at priority 2 (low) by default, so gameplay queries go first.
+- Chunk results are never cached; a scan would evict everything useful.
+- `chunkSize` defaults to the instance's `ChunkSize` config, itself defaulting
+  to 200.
+
+> [!WARNING]
+> A scan spanning several seconds is a **best-effort read**, not a snapshot.
+> Writes landing mid-scan are visible to later chunks but not earlier ones, and
+> a row whose primary key changes during the scan can be visited twice or not at
+> all. If you need a consistent view, read inside a transaction instead — and
+> accept the lock that comes with it.
