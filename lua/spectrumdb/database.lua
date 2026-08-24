@@ -80,8 +80,8 @@ function SpectrumDB.new(config)
     return instance
 end
 
-function SpectrumDB:transaction(func, onSuccess, onError)
-    self.txCoordinator:transaction(func, onSuccess, onError)
+function SpectrumDB:transaction(optsOrFunc, funcOrOnSuccess, onSuccessOrOnError, maybeOnError)
+    self.txCoordinator:transaction(optsOrFunc, funcOrOnSuccess, onSuccessOrOnError, maybeOnError)
 end
 
 function SpectrumDB:defineModel(modelName, schema)

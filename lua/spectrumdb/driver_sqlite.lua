@@ -15,6 +15,15 @@ function SQLiteDriver.new(db)
         foreignKeyPragma = "PRAGMA foreign_keys = ON"
     }
 
+    -- What this driver can actually do, so the scheduler and the docs stop
+    -- guessing. GLua's sql library is one synchronous connection with no
+    -- prepare API.
+    instance.capabilities = {
+        nativePrepared = false,
+        concurrentSessions = false,
+        blocksMainThread = true
+    }
+
     if sql then
         sql.Query("PRAGMA journal_mode=WAL")
         sql.Query("PRAGMA synchronous=NORMAL")

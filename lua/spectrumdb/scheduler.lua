@@ -15,6 +15,7 @@ function Scheduler.new(db)
     instance.deferredQueue = {}
     
     instance.activeTx = nil
+    instance.lockedTables = nil -- nil means "footprint undeclared" -> lock everything
     instance.running = false
     instance.scheduled = false
     instance.paused = false
@@ -51,6 +52,33 @@ function Scheduler:_closesAnonymousTx(task)
     return kind == "COMMIT" or kind == "ROLLBACK"
 end
 
+-- Decides whether a task has to wait for the running transaction. The lock is
+-- per-table: an economy transaction on Wallet must not stall inventory reads.
+function Scheduler:_mustDefer(task)
+    if not self.activeTx then return false end
+    if task.txKey == self.activeTx then return false end
+    if self:_closesAnonymousTx(task) then return false end
+
+    -- No declared write-set means we cannot prove any task is independent, so
+    -- we keep the old conservative behaviour and defer everything.
+    if not self.lockedTables then return true end
+
+    local tables = task.meta and task.meta.tables
+    if not tables then return true end -- rawQuery: footprint unknown
+
+    -- One connection cannot hold two write contexts: a stray write would be
+    -- swallowed by the open transaction and rolled back with it.
+    if task.meta.isWrite and not self.db.driver.capabilities.concurrentSessions then
+        return true
+    end
+
+    for name in pairs(tables) do
+        if self.lockedTables[name] then return true end
+    end
+
+    return false
+end
+
 function Scheduler:enqueue(sql, bindings, priority, txKey, onSuccess, onError, meta)
     priority = priority or 1
     if priority < 0 then priority = 0 end
@@ -67,7 +95,7 @@ function Scheduler:enqueue(sql, bindings, priority, txKey, onSuccess, onError, m
         queuedAt = SysTime()
     }
 
-    if self.activeTx and txKey ~= self.activeTx and not self:_closesAnonymousTx(task) then
+    if self:_mustDefer(task) then
         table.insert(self.deferredQueue, task)
         return
     end
@@ -146,7 +174,26 @@ function Scheduler:dequeueTask()
             -- If another transaction somehow queued something here, we skip it.
             q.head = q.head + 1
         end
-        return nil -- Queue locked by transaction, nothing to execute
+
+        -- Anything already queued that does not conflict with the transaction's
+        -- locked tables may still run. Tasks are removed in place, leaving a
+        -- hole the main loop skips, so FIFO order is preserved for the rest.
+        for p = 1, 2 do
+            local lower = self.queues[p]
+            local scan = lower.head
+            while scan <= lower.tail do
+                local task = lower.items[scan]
+                if task and not task.processed and not self:_mustDefer(task) then
+                    task.processed = true
+                    lower.items[scan] = nil
+                    if scan == lower.head then lower.head = lower.head + 1 end
+                    return task
+                end
+                scan = scan + 1
+            end
+        end
+
+        return nil -- everything left conflicts with the transaction
     end
     
     -- No active transaction, dispatch top priority first
@@ -195,9 +242,9 @@ function Scheduler:processQueue()
 
         if kind == "BEGIN" then
             self.activeTx = task.txKey or "UNKNOWN_TX"
+            self.lockedTables = task.meta and task.meta.tables or nil
         elseif kind == "COMMIT" or kind == "ROLLBACK" then
-            self.activeTx = nil
-            self:mergeDeferredQueue()
+            self:releaseTransactionLock()
         end
 
 
@@ -250,6 +297,12 @@ function Scheduler:processQueue()
     if hasPending then
         self:scheduleTick()
     end
+end
+
+function Scheduler:releaseTransactionLock()
+    self.activeTx = nil
+    self.lockedTables = nil
+    self:mergeDeferredQueue()
 end
 
 function Scheduler:pause()

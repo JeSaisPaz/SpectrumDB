@@ -10,7 +10,23 @@ function TransactionCoordinator.new(db)
     return instance
 end
 
-function TransactionCoordinator:transaction(func, onSuccess, onError)
+-- db:transaction(func, onSuccess, onError)                          -- global lock
+-- db:transaction({ tables = {"Wallet"} }, func, onSuccess, onError) -- per-table lock
+function TransactionCoordinator:transaction(optsOrFunc, funcOrOnSuccess, onSuccessOrOnError, maybeOnError)
+    local opts, func, onSuccess, onError
+
+    if type(optsOrFunc) == "table" then
+        opts, func, onSuccess, onError = optsOrFunc, funcOrOnSuccess, onSuccessOrOnError, maybeOnError
+    else
+        opts, func, onSuccess, onError = nil, optsOrFunc, funcOrOnSuccess, onSuccessOrOnError
+    end
+
+    local declaredTables = nil
+    if opts and opts.tables then
+        declaredTables = {}
+        for _, name in ipairs(opts.tables) do declaredTables[name] = true end
+    end
+
     onSuccess = onSuccess or function() end
     onError = onError or function(err)
         self.db.logger:error(err.message or "Transaction Error", err.traceback or debug.traceback())
@@ -33,27 +49,28 @@ function TransactionCoordinator:transaction(func, onSuccess, onError)
     -- this one instead of failing it; it will start as soon as the current
     -- transaction commits or rolls back.
     if self.db.scheduler.activeTx then
-        table.insert(self._queue, { func = func, onSuccess = onSuccess, onError = onError })
+        table.insert(self._queue, { tables = declaredTables, func = func, onSuccess = onSuccess, onError = onError })
         return
     end
 
-    self:_begin(func, onSuccess, onError)
+    self:_begin(func, onSuccess, onError, declaredTables)
 end
 
 function TransactionCoordinator:_processQueue()
     if self.db.scheduler.activeTx then return end
     local nextTx = table.remove(self._queue, 1)
     if nextTx then
-        self:_begin(nextTx.func, nextTx.onSuccess, nextTx.onError)
+        self:_begin(nextTx.func, nextTx.onSuccess, nextTx.onError, nextTx.tables)
     end
 end
 
-function TransactionCoordinator:_begin(func, onSuccess, onError)
+function TransactionCoordinator:_begin(func, onSuccess, onError, declaredTables)
     self._txCounter = self._txCounter + 1
     local txKey = "TX_" .. tostring(self._txCounter)
 
     -- We set it optimistically so synchronous calls don't bypass
     self.db.scheduler.activeTx = txKey
+    self.db.scheduler.lockedTables = declaredTables
 
     local function wrappedOnSuccess(...)
         onSuccess(...)
@@ -105,9 +122,9 @@ function TransactionCoordinator:_begin(func, onSuccess, onError)
             return
         end
     end, function(begin_err)
-        self.db.scheduler.activeTx = nil
+        self.db.scheduler:releaseTransactionLock()
         wrappedOnError(begin_err)
-    end, 0, { kind = "BEGIN" })
+    end, 0, { kind = "BEGIN", tables = declaredTables })
 end
 
 return TransactionCoordinator

@@ -16,6 +16,12 @@ function MySQLOODriver.new(db, driverRegistry)
         foreignKeyPragma = nil
     }
 
+    instance.capabilities = {
+        nativePrepared = true,
+        concurrentSessions = true,
+        blocksMainThread = false
+    }
+
     -- Connection pool: a single shared mysqloo connection caps throughput at one
     -- TCP round-trip's worth of concurrency. Each slot is { conn = <mysqloo db>,
     -- reconnecting = bool }; execute() round-robins across whichever slots are

@@ -1350,3 +1350,123 @@ describe("Task metadata", function()
         assert_true(db.scheduler.activeTx == nil, "A raw ROLLBACK must still close it")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- PER-TABLE TRANSACTION LOCK
+--------------------------------------------------------------------------------
+describe("Per-table transaction lock", function()
+    local function defineTwoModels(db)
+        local Wallet = db:defineModel("Wallet", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                balance = { type = db.Types.INTEGER, default = 0 }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Wallet (id INTEGER PRIMARY KEY AUTOINCREMENT, balance INTEGER)")
+                end
+            }
+        })
+        local Crate = db:defineModel("Crate", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                item = { type = db.Types.STRING }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Crate (id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT)")
+                end
+            }
+        })
+        timer.RunPending()
+        return Wallet, Crate
+    end
+
+    it("lets a read on an unlocked table run during a transaction", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Wallet, Crate = defineTwoModels(db)
+
+        local crateRead = false
+        local walletRead = false
+
+        db:transaction({ tables = { "Wallet" } }, function(tx, commit)
+            Crate:findMany({}, function() crateRead = true end)
+            Wallet:findMany({}, function() walletRead = true end)
+            -- Deliberately never commits.
+        end)
+
+        for _ = 1, 3 do timer.RunPending() end
+
+        assert_true(crateRead, "A read on an unlocked table must not wait for the transaction")
+        assert_false(walletRead, "A read on the locked table must be deferred")
+    end)
+
+    it("defers an unrelated write on SQLite, which has one connection", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        assert_false(db.driver.capabilities.concurrentSessions, "The SQLite driver must not claim concurrent sessions")
+
+        local Wallet, Crate = defineTwoModels(db)
+        local crateWritten = false
+
+        db:transaction({ tables = { "Wallet" } }, function(tx, commit)
+            Crate:create({ data = { item = "hat" } }, function() crateWritten = true end)
+        end)
+
+        for _ = 1, 3 do timer.RunPending() end
+
+        assert_false(crateWritten, "On one connection an unrelated write would be swallowed by the open transaction")
+    end)
+
+    it("lets an unrelated write run when the driver has concurrent sessions", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        db.driver.capabilities.concurrentSessions = true
+
+        local Wallet, Crate = defineTwoModels(db)
+        local crateWritten = false
+
+        db:transaction({ tables = { "Wallet" } }, function(tx, commit)
+            Crate:create({ data = { item = "hat" } }, function() crateWritten = true end)
+        end)
+
+        for _ = 1, 3 do timer.RunPending() end
+
+        assert_true(crateWritten, "With per-session connections an unrelated write must not wait")
+    end)
+
+    it("still locks globally when the transaction declares no tables", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Wallet, Crate = defineTwoModels(db)
+
+        local crateRead = false
+        db:transaction(function(tx, commit)
+            Crate:findMany({}, function() crateRead = true end)
+        end)
+
+        for _ = 1, 3 do timer.RunPending() end
+
+        assert_false(crateRead, "An undeclared transaction keeps the conservative global lock")
+    end)
+
+    it("releases the lock and drains deferred work on commit", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Wallet, Crate = defineTwoModels(db)
+
+        local walletRead = false
+        db:transaction({ tables = { "Wallet" } }, function(tx, commit)
+            Wallet:findMany({}, function() walletRead = true end)
+            commit()
+        end)
+
+        for _ = 1, 5 do timer.RunPending() end
+
+        assert_true(db.scheduler.activeTx == nil, "COMMIT must release the lock")
+        assert_true(walletRead, "Work deferred by the lock must run once it is released")
+    end)
+end)

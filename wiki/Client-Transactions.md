@@ -49,8 +49,45 @@ end)
 
 ## Isolation and Deadlocks
 
-When a transaction is actively running, SpectrumDB's Execution Scheduler **locks the execution queue**.
+When a transaction is running, SpectrumDB's Execution Scheduler **holds a lock**
+and defers anything that would conflict with it until the transaction completes
+(via `commit` or `rollback`). How wide that lock is depends on whether you
+declared a write-set — see the next section.
 
-Any standard background reads or writes triggered by other addons will be temporarily deferred until the active transaction completes (either via `commit` or `rollback`). This guarantees strict data isolation.
+Calling `db:transaction()` synchronously from inside another transaction's own
+function is rejected with `SPECTRUM_NESTED_TRANSACTION_ERROR`: the outer
+transaction cannot finish until its function returns, so queueing the inner one
+would deadlock. A transaction started while an *unrelated* one is already
+running is not nesting — it is queued and starts as soon as the first one
+finishes.
 
-Nested transactions (calling `db:transaction()` inside another transaction) are strictly forbidden by SpectrumDB and will automatically trigger a fatal error and rollback to prevent database deadlocks.
+## What a transaction blocks
+
+A transaction holds a lock for as long as it is open. Declare the tables it
+writes and the lock covers only those:
+
+```lua
+db:transaction({ tables = { "Wallet", "Ledger" } }, function(tx, commit, rollback)
+    -- ...
+    commit()
+end)
+```
+
+With a declared write-set:
+
+- reads on other tables run normally while the transaction is open;
+- reads on `Wallet` or `Ledger` wait for it;
+- writes on other tables wait too **on SQLite**, because GLua's `sql` library
+  has one connection and a stray write would be captured by the open
+  transaction and rolled back with it. On MySQL (mysqloo/tmysql4) the
+  transaction gets its own pool connection, so unrelated writes proceed.
+
+Without a declared write-set, `db:transaction(func, ...)` keeps the
+conservative behaviour: every other query in the instance waits.
+
+`db:capabilities().concurrentSessions` tells you which side of that line the
+active driver is on.
+
+> [!WARNING]
+> `db:rawQuery` statements carry no table information, so SpectrumDB cannot
+> prove they are independent and defers them whenever any transaction is open.

@@ -16,6 +16,14 @@ function TMySQL4Driver.new(db, driverRegistry)
         foreignKeyPragma = nil
     }
 
+    -- nativePrepared is verified against the shipped module in a later task;
+    -- until then we claim only what the escaped-Query path guarantees.
+    instance.capabilities = {
+        nativePrepared = false,
+        concurrentSessions = true,
+        blocksMainThread = false
+    }
+
     -- Connection pool: a single shared tmysql4 connection caps throughput at one
     -- TCP round-trip's worth of concurrency. Each slot is { conn = <tmysql4 db>,
     -- reconnecting = bool }; execute() round-robins across whichever slots are
