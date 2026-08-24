@@ -52,6 +52,23 @@ function Scheduler:_closesAnonymousTx(task)
     return kind == "COMMIT" or kind == "ROLLBACK"
 end
 
+-- The declared write-set is a promise; this is the check. A transaction writing
+-- outside what it declared leaves that table unlocked while its rows are
+-- uncommitted, so a concurrent reader would see something that may roll back.
+-- We refuse the statement instead.
+function Scheduler:_undeclaredWrite(task)
+    if not self.activeTx or task.txKey ~= self.activeTx then return nil end
+    if not self.lockedTables then return nil end -- undeclared transactions keep the global lock
+
+    local meta = task.meta
+    if not meta or not meta.isWrite or not meta.tables then return nil end
+
+    for name in pairs(meta.tables) do
+        if not self.lockedTables[name] then return name end
+    end
+    return nil
+end
+
 -- Decides whether a task has to wait for the running transaction. The lock is
 -- per-table: an economy transaction on Wallet must not stall inventory reads.
 function Scheduler:_mustDefer(task)
@@ -95,6 +112,20 @@ function Scheduler:enqueue(sql, bindings, priority, txKey, onSuccess, onError, m
         queuedAt = SysTime()
     }
 
+    local undeclared = self:_undeclaredWrite(task)
+    if undeclared then
+        local err = {
+            code = "SPECTRUM_VALIDATION_ERROR",
+            table = undeclared,
+            message = string.format(
+                "Transaction wrote to '%s', which it did not declare. Pass it in db:transaction({ tables = { ... } }).",
+                undeclared)
+        }
+        if onError then onError(err) end
+        self:abortTransaction(err)
+        return
+    end
+
     if self:_mustDefer(task) then
         table.insert(self.deferredQueue, task)
         return
@@ -121,17 +152,20 @@ function Scheduler:scheduleTick()
 end
 
 function Scheduler:mergeDeferredQueue()
-    if #self.deferredQueue == 0 then return end
-    
+    local moved = #self.deferredQueue
+    if moved == 0 then return 0 end
+
     local temp = self.deferredQueue
     self.deferredQueue = {}
-    
+
     for _, task in ipairs(temp) do
         -- Re-enqueue with the same priority
         local q = self.queues[task.priority]
         q.tail = q.tail + 1
         q.items[q.tail] = task
     end
+
+    return moved
 end
 
 function Scheduler:dequeueTask()
@@ -224,6 +258,8 @@ function Scheduler:processQueue()
     if self.running or self.paused then return end
     self.scheduled = false
     self.running = true
+
+    self:checkTransactionTimeout()
     
     local startTime = SysTime()
     local budget = self.db.config.MaxExecutionTimePerTick or 0.005 -- 5ms budget
@@ -243,6 +279,8 @@ function Scheduler:processQueue()
         if kind == "BEGIN" then
             self.activeTx = task.txKey or "UNKNOWN_TX"
             self.lockedTables = task.meta and task.meta.tables or nil
+            self.txStartedAt = SysTime()
+            self.txOwner = task.meta and task.meta.owner or nil
         elseif kind == "COMMIT" or kind == "ROLLBACK" then
             self:releaseTransactionLock()
         end
@@ -328,7 +366,71 @@ end
 function Scheduler:releaseTransactionLock()
     self.activeTx = nil
     self.lockedTables = nil
-    self:mergeDeferredQueue()
+    self.txStartedAt = nil
+    self.txOwner = nil
+
+    -- Waking the scheduler matters when the lock is released from outside a
+    -- tick -- an aborted transaction -- because the work we just un-deferred
+    -- would otherwise sit in the queue until some unrelated query arrived.
+    if self:mergeDeferredQueue() > 0 then
+        self:scheduleTick()
+    end
+end
+
+function Scheduler:failTasksForTx(txKey, err)
+    for p = 0, 2 do
+        local q = self.queues[p]
+        for i = q.head, q.tail do
+            local task = q.items[i]
+            if task and not task.processed and task.txKey == txKey then
+                task.processed = true
+                q.items[i] = nil
+                if task.onError then task.onError(err) end
+            end
+        end
+    end
+end
+
+-- Kill the running transaction, tell everyone waiting on it, and free what it
+-- was blocking. Shared by the watchdog and by write-set enforcement.
+function Scheduler:abortTransaction(err)
+    local txKey = self.activeTx
+    if not txKey then return false end
+
+    local owner = self.txOwner
+    self:releaseTransactionLock()
+
+    -- Any statement still queued for the dead transaction can never succeed.
+    self:failTasksForTx(txKey, err)
+
+    self.db.driver:execute("ROLLBACK", {}, function() end, function() end, { session = txKey })
+    if self.db.driver.releaseSession then self.db.driver:releaseSession(txKey) end
+
+    if owner and owner.onAbort then owner.onAbort(err) end
+    return true
+end
+
+-- A transaction that never commits would otherwise hold its lock until map
+-- change.
+function Scheduler:checkTransactionTimeout()
+    if not self.activeTx or not self.txStartedAt then return false end
+
+    local timeout = self.db.config.TransactionTimeout
+    if timeout == nil then timeout = 5.0 end
+    if timeout <= 0 then return false end
+
+    if SysTime() - self.txStartedAt < timeout then return false end
+
+    local owner = self.txOwner
+    self.db.logger:error(
+        string.format("Transaction %s exceeded TransactionTimeout (%.2fs) and was rolled back", tostring(self.activeTx), timeout),
+        owner and owner.traceback or "no traceback recorded"
+    )
+
+    return self:abortTransaction({
+        code = "SPECTRUM_TRANSACTION_TIMEOUT",
+        message = "Transaction exceeded TransactionTimeout and was rolled back."
+    })
 end
 
 function Scheduler:pause()

@@ -124,7 +124,15 @@ function TransactionCoordinator:_begin(func, onSuccess, onError, declaredTables)
     end, function(begin_err)
         self.db.scheduler:releaseTransactionLock()
         wrappedOnError(begin_err)
-    end, 0, { kind = "BEGIN", tables = declaredTables })
+    end, 0, {
+        kind = "BEGIN",
+        tables = declaredTables,
+        owner = {
+            txKey = txKey,
+            traceback = debug.traceback("Transaction opened here", 2),
+            onAbort = wrappedOnError
+        }
+    })
 end
 
 return TransactionCoordinator

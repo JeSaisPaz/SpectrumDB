@@ -91,3 +91,40 @@ active driver is on.
 > [!WARNING]
 > `db:rawQuery` statements carry no table information, so SpectrumDB cannot
 > prove they are independent and defers them whenever any transaction is open.
+
+## Transaction timeout
+
+A transaction that has not committed or rolled back within `TransactionTimeout`
+seconds (default `5`) is rolled back for you. Its pending statements fail with
+`SPECTRUM_TRANSACTION_TIMEOUT`, its `onError` callback fires, and everything it
+was blocking resumes. The server log records the traceback of the call that
+opened it, so you can find the addon that forgot to call `commit()`.
+
+Set `TransactionTimeout = 0` in the instance config to disable the watchdog.
+
+> [!WARNING]
+> Statements that already completed inside the rolled-back transaction have
+> already called their own `onSuccess`. Their database effects are gone, but the
+> addon that wrote them believes they succeeded. Keep transaction bodies short
+> and commit promptly.
+
+## Declare every table you write
+
+When you declare a write-set, it is enforced. Writing to a table you did not
+declare fails that statement with `SPECTRUM_VALIDATION_ERROR` and rolls the
+whole transaction back:
+
+```lua
+db:transaction({ tables = { "Wallet" } }, function(tx, commit, rollback)
+    tx.Wallet:update({ where = { id = 1 }, data = { balance = 10 } })  -- fine
+    tx.Crate:create({ data = { item = "hat" } })                        -- refused, aborts the transaction
+end)
+```
+
+This is deliberate. An undeclared write leaves its table unlocked while holding
+uncommitted rows, so another addon could read data that is about to disappear.
+Declaring the table is the fix, not catching the error.
+
+Statements sent through the raw `tx:execute("...", ...)` proxy carry no table
+information, so they cannot be checked. They are trusted — if you use the raw
+proxy inside a transaction, the write-set you declared is your responsibility.

@@ -1564,3 +1564,178 @@ describe("Transaction session pinning", function()
         assert_false(pinned, "Non-transactional queries must keep round-robining across the pool")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- TRANSACTION WATCHDOG
+--------------------------------------------------------------------------------
+describe("Transaction watchdog", function()
+    it("rolls back and releases the lock when a transaction overruns", function()
+        sql.ClearMock()
+        local db = initTestDBWith({ TransactionTimeout = 0.05 })
+        local Held = db:defineModel("Held", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                v = { type = db.Types.INTEGER, default = 0 }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Held (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER)")
+                end
+            }
+        })
+        timer.RunPending()
+
+        local failure = nil
+        db:transaction({ tables = { "Held" } }, function(tx, commit)
+            -- Never commits.
+        end, function() end, function(err) failure = err end)
+
+        timer.RunPending()
+        assert_true(db.scheduler.activeTx ~= nil, "The transaction should be holding the lock")
+
+        -- The mocked SysTime advances 1ms per call, so a handful of checks
+        -- pushes us past the 50ms timeout.
+        for _ = 1, 80 do
+            db.scheduler:checkTransactionTimeout()
+        end
+        timer.RunPending()
+
+        assert_true(db.scheduler.activeTx == nil, "The watchdog must release the lock")
+        assert_true(failure ~= nil, "The overrunning transaction must be reported as failed")
+        assert_eq(failure.code, "SPECTRUM_TRANSACTION_TIMEOUT", "Timeout must have its own error code")
+    end)
+
+    it("frees work the dead transaction was blocking", function()
+        sql.ClearMock()
+        local db = initTestDBWith({ TransactionTimeout = 0.05 })
+        local Held = db:defineModel("Held2", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                v = { type = db.Types.INTEGER, default = 0 }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Held2 (id INTEGER PRIMARY KEY AUTOINCREMENT, v INTEGER)")
+                end
+            }
+        })
+        timer.RunPending()
+
+        local blockedRead = false
+        db:transaction({ tables = { "Held2" } }, function(tx, commit)
+            Held:findMany({}, function() blockedRead = true end)
+        end)
+
+        timer.RunPending()
+        assert_false(blockedRead, "The read on the locked table must be waiting")
+
+        for _ = 1, 80 do
+            db.scheduler:checkTransactionTimeout()
+        end
+        for _ = 1, 3 do timer.RunPending() end
+
+        assert_true(blockedRead, "Once the lock is released the deferred read must run")
+    end)
+
+    it("does not fire when the timeout is disabled", function()
+        sql.ClearMock()
+        local db = initTestDBWith({ TransactionTimeout = 0 })
+        db.scheduler.activeTx = "TX_NEVER"
+        db.scheduler.txStartedAt = SysTime() - 100
+
+        db.scheduler:checkTransactionTimeout()
+
+        assert_eq(db.scheduler.activeTx, "TX_NEVER", "TransactionTimeout = 0 must disable the watchdog")
+        db.scheduler.activeTx = nil
+    end)
+end)
+
+--------------------------------------------------------------------------------
+-- WRITE-SET ENFORCEMENT
+--------------------------------------------------------------------------------
+describe("Write-set enforcement", function()
+    local function defineEnforcedModels(db)
+        local Purse = db:defineModel("Purse", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                balance = { type = db.Types.INTEGER, default = 0 }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Purse (id INTEGER PRIMARY KEY AUTOINCREMENT, balance INTEGER)")
+                end
+            }
+        })
+        local Box = db:defineModel("Box", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                item = { type = db.Types.STRING }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Box (id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT)")
+                end
+            }
+        })
+        timer.RunPending()
+        return Purse, Box
+    end
+
+    it("refuses a write to a table the transaction did not declare", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Purse, Box = defineEnforcedModels(db)
+
+        local writeError = nil
+        local txError = nil
+
+        db:transaction({ tables = { "Purse" } }, function(tx, commit)
+            tx.Box:create({ data = { item = "hat" } }, function() end, function(err) writeError = err end)
+        end, function() end, function(err) txError = err end)
+
+        for _ = 1, 3 do timer.RunPending() end
+
+        assert_true(writeError ~= nil, "The undeclared write must be refused")
+        assert_eq(writeError.code, "SPECTRUM_VALIDATION_ERROR", "Refusal must use the validation error code")
+        assert_true(string.find(writeError.message, "Box", 1, true) ~= nil, "The error must name the undeclared table")
+        assert_true(txError ~= nil, "The transaction itself must fail, not continue with a half-applied write")
+        assert_true(db.scheduler.activeTx == nil, "The aborted transaction must release its lock")
+    end)
+
+    it("allows a write to a declared table", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Purse, Box = defineEnforcedModels(db)
+
+        local writeError = nil
+        local committed = false
+
+        db:transaction({ tables = { "Purse", "Box" } }, function(tx, commit)
+            tx.Box:create({ data = { item = "hat" } }, function() commit() end, function(err) writeError = err end)
+        end, function() committed = true end)
+
+        for _ = 1, 6 do timer.RunPending() end
+
+        assert_true(writeError == nil, "A declared write must not be refused")
+        assert_true(committed, "The transaction must commit normally")
+    end)
+
+    it("does not enforce anything when no write-set was declared", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Purse, Box = defineEnforcedModels(db)
+
+        local writeError = nil
+        db:transaction(function(tx, commit)
+            tx.Box:create({ data = { item = "hat" } }, function() commit() end, function(err) writeError = err end)
+        end)
+
+        for _ = 1, 6 do timer.RunPending() end
+
+        assert_true(writeError == nil, "The undeclared form keeps the global lock and enforces nothing")
+    end)
+end)
