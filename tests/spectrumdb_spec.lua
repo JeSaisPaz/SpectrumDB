@@ -296,6 +296,16 @@ local function initTestDB()
     return dbLib.new({ driver = "sqlite" })
 end
 
+local function initTestDBWith(extraConfig)
+    local dbLib = include("spectrumdb/database.lua")
+    dbLib.Drivers = dbLib.Drivers or {}
+    dbLib.Drivers.SQLite = include("spectrumdb/driver_sqlite.lua")
+
+    local cfg = { driver = "sqlite" }
+    for k, v in pairs(extraConfig or {}) do cfg[k] = v end
+    return dbLib.new(cfg)
+end
+
 local QueryBuilder = include("spectrumdb/query_builder.lua")
 
 --------------------------------------------------------------------------------
@@ -1073,5 +1083,49 @@ describe("Cache invalidation index", function()
         -- A whole-store scan here would touch 4001 keys. Indexed, it touches 1.
         assert_true(elapsed < 0.01, "invalidate() must not scan the whole store; took " .. tostring(elapsed) .. "s")
         assert_eq(cache:keyCount("Bulk"), 4000, "Bulk keys must be untouched")
+    end)
+end)
+
+--------------------------------------------------------------------------------
+-- CACHE SIZE BOUND
+--------------------------------------------------------------------------------
+describe("Cache size bound", function()
+    it("evicts the oldest entries once CacheMaxEntries is exceeded", function()
+        local db = initTestDBWith({ CacheMaxEntries = 10 })
+        local cache = db.cache
+
+        for i = 1, 15 do
+            cache:set(cache:buildKey("Bounded", "query", i), i)
+        end
+
+        assert_eq(cache:size(), 10, "Store must never exceed CacheMaxEntries")
+        assert_eq(cache:keyCount("Bounded"), 10, "Index must shrink with the store, not leak")
+        assert_true(cache:get(cache:buildKey("Bounded", "query", 1)) == nil, "Oldest entry should have been evicted")
+        assert_true(cache:get(cache:buildKey("Bounded", "query", 15)) ~= nil, "Newest entry must still be cached")
+    end)
+
+    it("does not double-count an overwritten key", function()
+        local db = initTestDBWith({ CacheMaxEntries = 10 })
+        local cache = db.cache
+        local key = cache:buildKey("Bounded", "query", "same")
+
+        cache:set(key, 1)
+        cache:set(key, 2)
+
+        assert_eq(cache:size(), 1, "Rewriting a key must not grow the store")
+        assert_eq(cache:get(key), 2, "Rewriting a key must replace its value")
+    end)
+
+    it("keeps the live count in step with invalidation", function()
+        local db = initTestDBWith({ CacheMaxEntries = 10 })
+        local cache = db.cache
+
+        cache:set(cache:buildKey("Counted", "query", "a"), 1)
+        cache:set(cache:buildKey("Counted", "id", 1), 1)
+        cache:set(cache:buildKey("Other", "query", "b"), 1)
+
+        cache:invalidate("Counted")
+
+        assert_eq(cache:size(), 1, "invalidate() must decrement the live count, not leave it drifting")
     end)
 end)

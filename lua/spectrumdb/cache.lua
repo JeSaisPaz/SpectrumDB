@@ -7,6 +7,14 @@ function Cache.new(db)
     instance.store = {}   -- key -> { value = any, expiresAt = number }
     instance.index = {}   -- modelName -> { query = { [key] = true }, id = { [key] = true } }
     instance.pending = {}
+
+    -- Insertion-order FIFO used for eviction. Keys dropped by invalidate() are
+    -- left behind here as tombstones and skipped when they surface; that keeps
+    -- both set() and eviction O(1) amortized.
+    instance.order = { head = 1, tail = 0, keys = {} }
+    instance.count = 0
+    instance.maxEntries = math.floor(tonumber(db.config.CacheMaxEntries) or 5000)
+
     return instance
 end
 
@@ -35,6 +43,7 @@ end
 function Cache:remove(key)
     if self.store[key] == nil then return end
     self.store[key] = nil
+    self.count = self.count - 1
 
     local modelName, keyType = splitKey(key)
     if modelName then
@@ -53,6 +62,27 @@ function Cache:keyCount(modelName)
     return n
 end
 
+function Cache:size()
+    return self.count
+end
+
+function Cache:_evictIfNeeded()
+    local order = self.order
+    while self.count > self.maxEntries and order.head <= order.tail do
+        local oldest = order.keys[order.head]
+        order.keys[order.head] = nil
+        order.head = order.head + 1
+        if oldest and self.store[oldest] ~= nil then
+            self:remove(oldest)
+        end
+    end
+
+    if order.head > order.tail then
+        order.head = 1
+        order.tail = 0
+    end
+end
+
 function Cache:invalidate(modelName, identifier)
     local model = self.index[modelName]
     if not model then return end
@@ -61,6 +91,7 @@ function Cache:invalidate(modelName, identifier)
     -- flushes every query key for that model. Crucially this walks only this
     -- model's keys -- never the whole store.
     for key in pairs(model.query) do
+        if self.store[key] ~= nil then self.count = self.count - 1 end
         self.store[key] = nil
         model.query[key] = nil
     end
@@ -71,6 +102,7 @@ function Cache:invalidate(modelName, identifier)
     else
         -- Mass update/delete: we do not know which rows changed.
         for key in pairs(model.id) do
+            if self.store[key] ~= nil then self.count = self.count - 1 end
             self.store[key] = nil
             model.id[key] = nil
         end
@@ -98,11 +130,22 @@ function Cache:set(key, value, ttl)
         return false
     end
 
+    local isNew = self.store[key] == nil
+
     self.store[key] = {
         value = value,
         expiresAt = SysTime() + ttl
     }
     self:_bucket(modelName, keyType, true)[key] = true
+
+    if isNew then
+        self.count = self.count + 1
+        local order = self.order
+        order.tail = order.tail + 1
+        order.keys[order.tail] = key
+        self:_evictIfNeeded()
+    end
+
     return true
 end
 
