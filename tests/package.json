@@ -5,7 +5,8 @@
   "main": "run_tests.ts",
   "type": "module",
   "scripts": {
-    "test": "tsx run_tests.ts"
+    "test": "tsx run_tests.ts",
+    "bench": "tsx run_bench.ts"
   },
   "dependencies": {
     "wasmoon": "^1.16.0"
