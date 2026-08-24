@@ -94,19 +94,22 @@ function QueryBuilder.buildWhere(driver, schema, where)
                         table.insert(bindings, { value = list_val, type = dataType })
                     end
                     table.insert(parts, string.format("%s IN (%s)", dialect.quoteIdent(field), table.concat(placeholders, ", ")))
-                    goto continue
+                    -- 'in' a deja pousse sa clause et ses bindings : il n'y a
+                    -- pas d'operateur simple a appliquer ensuite. On le signale
+                    -- par sql_op == nil plutot que par un `goto continue`, que
+                    -- le LuaJIT de Garry's Mod refuse de compiler (Lua 5.1).
+                    sql_op = nil
                 else
                     return nil, nil, { code = "SPECTRUM_VALIDATION_ERROR", field = field, message = "Unknown query operator: " .. tostring(op) }
                 end
 
-                do
+                if sql_op then
                     local valErr = validateValue(field, val, dataType, Types)
                     if valErr then return nil, nil, valErr end
-                end
-                table.insert(parts, string.format("%s %s ?", dialect.quoteIdent(field), sql_op))
-                table.insert(bindings, { value = val, type = dataType })
 
-                ::continue::
+                    table.insert(parts, string.format("%s %s ?", dialect.quoteIdent(field), sql_op))
+                    table.insert(bindings, { value = val, type = dataType })
+                end
             end
         else
             local valErr = validateValue(field, filter, dataType, Types)

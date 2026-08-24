@@ -21,6 +21,27 @@ async function main() {
     return fs.readFileSync(fullPath, "utf-8");
   });
 
+  // Liste recursivement les .lua d'un dossier du depot, pour que le controle de
+  // compatibilite syntaxique couvre les fichiers ajoutes plus tard sans qu'on
+  // ait a maintenir une liste a la main.
+  lua.global.set("listProjectLuaFiles", (relativeDir: string) => {
+    const root = path.resolve(process.cwd(), "..", relativeDir);
+    const found: string[] = [];
+
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".lua")) {
+          found.push(path.relative(path.resolve(process.cwd(), ".."), full).split(path.sep).join("/"));
+        }
+      }
+    };
+
+    if (fs.existsSync(root)) walk(root);
+    return found.join("\n");
+  });
+
   // Expose a failure hook for tests
   let failed = false;
   lua.global.set("testFailed", (message: string) => {

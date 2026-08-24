@@ -2132,3 +2132,79 @@ describe("Documented claims", function()
             "README must carry real numbers, not the placeholder")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- COMPATIBILITE LUA 5.1 (LuaJIT de Garry's Mod)
+--------------------------------------------------------------------------------
+-- Ce banc tourne sur Lua 5.4, la cible sur le LuaJIT 5.1 de GMod. Une syntaxe
+-- que 5.4 accepte peut donc passer tous les tests et refuser de compiler en
+-- production : c'est arrive avec `goto continue` dans query_builder.lua, qui
+-- empechait la bibliotheque entiere de se charger. Ce controle ferme la porte.
+describe("Compatibilite Lua 5.1", function()
+    local function projectLuaFiles(dir)
+        local listing = listProjectLuaFiles(dir)
+        local files = {}
+        for line in string.gmatch(listing or "", "[^\n]+") do
+            table.insert(files, line)
+        end
+        return files
+    end
+
+    -- Les commentaires n'atteignent jamais le parseur : les scanner produirait
+    -- des faux positifs des qu'on documente pourquoi une construction est
+    -- interdite. On les retire avant analyse.
+    local function stripComments(src)
+        src = string.gsub(src, "%-%-%[%[.-%]%]", " ")
+        src = string.gsub(src, "%-%-[^\n]*", " ")
+        return src
+    end
+
+    -- Chaque motif : { description, chercheur(source) -> ligne fautive | nil }
+    local forbidden = {
+        {
+            what = "goto (Lua 5.2+)",
+            find = function(src) return string.match(src, "[^%w_]goto%s+[%a_][%w_]*") end
+        },
+        {
+            what = "label ::etiquette:: (Lua 5.2+)",
+            find = function(src) return string.match(src, "::[%a_][%w_]*::") end
+        },
+        {
+            what = "division entiere // (Lua 5.3+)",
+            find = function(src) return string.match(src, "[^%s/]%s*//%s*[^/]") end
+        },
+        {
+            what = "operateurs binaires & | ~ << >> (Lua 5.3+)",
+            find = function(src) return string.match(src, "[%w_%)]%s*[<>][<>]%s*[%w_%(]") end
+        },
+        {
+            what = "table.unpack (Lua 5.2+, absent de GMod)",
+            find = function(src) return string.match(src, "table%.unpack") end
+        },
+        {
+            what = "table.pack (Lua 5.2+, absent de GMod)",
+            find = function(src) return string.match(src, "table%.pack") end
+        }
+    }
+
+    it("liste bien les sources du depot", function()
+        local files = projectLuaFiles("lua")
+        assert_true(#files >= 10, "listProjectLuaFiles doit trouver les modules, trouve " .. #files)
+    end)
+
+    it("n'utilise aucune syntaxe refusee par le LuaJIT de GMod", function()
+        local offenders = {}
+
+        for _, relative in ipairs(projectLuaFiles("lua")) do
+            local src = stripComments(readProjectFile(relative))
+            for _, rule in ipairs(forbidden) do
+                local hit = rule.find(src)
+                if hit then
+                    table.insert(offenders, string.format("%s -> %s (%s)", relative, rule.what, tostring(hit)))
+                end
+            end
+        end
+
+        assert_eq(#offenders, 0, "Syntaxe incompatible :\n  " .. table.concat(offenders, "\n  "))
+    end)
+end)
