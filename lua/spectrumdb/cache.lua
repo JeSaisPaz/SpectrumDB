@@ -14,6 +14,7 @@ function Cache.new(db)
     instance.order = { head = 1, tail = 0, keys = {} }
     instance.count = 0
     instance.maxEntries = math.floor(tonumber(db.config.CacheMaxEntries) or 5000)
+    instance.generation = {} -- modelName -> integer, bumped when a write is enqueued
 
     return instance
 end
@@ -64,6 +65,18 @@ end
 
 function Cache:size()
     return self.count
+end
+
+function Cache:generationOf(modelName)
+    if not modelName then return 0 end
+    return self.generation[modelName] or 0
+end
+
+function Cache:bumpGeneration(modelName)
+    if not modelName then return 0 end
+    local nextGeneration = self:generationOf(modelName) + 1
+    self.generation[modelName] = nextGeneration
+    return nextGeneration
 end
 
 function Cache:_evictIfNeeded()
@@ -166,6 +179,14 @@ function Cache:dedupeAndCache(key, ttl, fallbackFunc, onSuccess, onError)
     end
 
     -- 3. Execute Fallback intent
+    local modelName = splitKey(key)
+
+    -- A write landing while this read is in flight bumps the model's
+    -- generation. We still answer every listener with the data we got, but we
+    -- refuse to write a value we know is pre-write into the cache -- otherwise
+    -- the stale row outlives the invalidation by a full TTL.
+    local startGeneration = self:generationOf(modelName)
+
     self.pending[key] = {
         successListeners = { onSuccess },
         errorListeners = { onError }
@@ -173,7 +194,9 @@ function Cache:dedupeAndCache(key, ttl, fallbackFunc, onSuccess, onError)
 
     fallbackFunc(function(result)
         -- Cache the result before answering listeners
-        self:set(key, result, ttl)
+        if self:generationOf(modelName) == startGeneration then
+            self:set(key, result, ttl)
+        end
 
         local listeners = self.pending[key].successListeners
         self.pending[key] = nil

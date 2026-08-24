@@ -1129,3 +1129,68 @@ describe("Cache size bound", function()
         assert_eq(cache:size(), 1, "invalidate() must decrement the live count, not leave it drifting")
     end)
 end)
+
+--------------------------------------------------------------------------------
+-- CACHE STALENESS FENCE
+--------------------------------------------------------------------------------
+describe("Cache staleness fence", function()
+    it("refuses to cache a read that raced a write on the same model", function()
+        local db = initTestDB()
+        local cache = db.cache
+        local key = cache:buildKey("Racer", "query", "SELECT * FROM Racer")
+
+        local finish
+        local delivered = nil
+        cache:dedupeAndCache(key, 5, function(cbSuccess, _)
+            finish = cbSuccess
+        end, function(value)
+            delivered = value
+        end, nil)
+
+        -- A write lands while the read is still in flight.
+        cache:bumpGeneration("Racer")
+        finish({ stale = true })
+
+        assert_true(delivered ~= nil, "The waiting listener must still receive its data")
+        assert_true(cache:get(key) == nil, "A result that raced a write must not enter the cache")
+    end)
+
+    it("caches normally when no write intervenes", function()
+        local db = initTestDB()
+        local cache = db.cache
+        local key = cache:buildKey("Calm", "query", "SELECT * FROM Calm")
+
+        local finish
+        cache:dedupeAndCache(key, 5, function(cbSuccess, _)
+            finish = cbSuccess
+        end, function() end, nil)
+        finish({ fresh = true })
+
+        assert_true(cache:get(key) ~= nil, "Result must be cached when no write raced it")
+    end)
+
+    it("bumps the model generation when a write is enqueued, not when it lands", function()
+        sql.ClearMock()
+        local db = initTestDB()
+        local Fenced = db:defineModel("Fenced", {
+            version = 1,
+            schema = {
+                id = { type = db.Types.INTEGER, primaryKey = true, autoIncrement = true },
+                name = { type = db.Types.STRING }
+            },
+            migrations = {
+                [1] = function(db_mgr)
+                    db_mgr:exec("CREATE TABLE Fenced (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+                end
+            }
+        })
+        timer.RunPending()
+
+        local before = db.cache:generationOf("Fenced")
+        Fenced:create({ data = { name = "x" } })
+
+        assert_true(db.cache:generationOf("Fenced") > before,
+            "create() must bump the generation synchronously, before the write executes")
+        timer.RunPending()
+    end)
+end)

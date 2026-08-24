@@ -331,6 +331,9 @@ function Model:create(args, onSuccess, onError)
     local sql_str, bindings, err = QueryBuilder.buildInsert(self.db.driver, self.name, self.schema, data)
     if err then onError(err) return end
     
+    -- Fence the cache before the write is queued, so any read already in
+    -- flight refuses to cache its pre-write result.
+    self.db.cache:bumpGeneration(self.name)
     self.db:execute(sql_str, bindings, self._txKey, function(_, meta)
         -- Invalidate model cache
         self.db.cache:invalidate(self.name)
@@ -552,6 +555,9 @@ function Model:update(args, onSuccess, onError)
     
     local sql_str = string.format("UPDATE %s %s %s", self.name, set_sql, where_sql)
     
+    -- Fence the cache before the write is queued, so any read already in
+    -- flight refuses to cache its pre-write result.
+    self.db.cache:bumpGeneration(self.name)
     self.db:execute(sql_str, bindings, self._txKey, function()
         -- Hybrid Invalidation
         local rowId = args.where[self.pk_col]
@@ -585,6 +591,9 @@ function Model:updateMany(args, onSuccess, onError)
     
     local sql_str = string.format("UPDATE %s %s %s", self.name, set_sql, where_sql)
     
+    -- Fence the cache before the write is queued, so any read already in
+    -- flight refuses to cache its pre-write result.
+    self.db.cache:bumpGeneration(self.name)
     self.db:execute(sql_str, bindings, self._txKey, function()
         -- Invalidate entire table cache since we don't know exactly which rows were updated
         self.db.cache:invalidate(self.name)
@@ -614,6 +623,9 @@ function Model:delete(args, onSuccess, onError)
         if not inst then onError({ code = "SPECTRUM_NOT_FOUND", message = "Record to delete not found." }) return end
         
         local sql_str = string.format("DELETE FROM %s %s", self.name, where_sql)
+        -- Fence the cache before the write is queued, so any read already in
+        -- flight refuses to cache its pre-write result.
+        self.db.cache:bumpGeneration(self.name)
         self.db:execute(sql_str, bindings, self._txKey, function()
             -- Hybrid Invalidation
             local rowId = args.where[self.pk_col]
@@ -632,6 +644,9 @@ function Model:deleteMany(args, onSuccess, onError)
     if errW then onError(errW) return end
 
     local sql_str = string.format("DELETE FROM %s %s", self.name, where_sql)
+    -- Fence the cache before the write is queued, so any read already in
+    -- flight refuses to cache its pre-write result.
+    self.db.cache:bumpGeneration(self.name)
     self.db:execute(sql_str, bindings, self._txKey, function()
         -- Invalidate entire table cache since we don't know exactly which rows were deleted
         self.db.cache:invalidate(self.name)
